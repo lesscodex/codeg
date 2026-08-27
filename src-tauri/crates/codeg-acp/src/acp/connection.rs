@@ -902,7 +902,7 @@ fn codex_config_with_thread_unload_delay(current: Option<&str>) -> Option<String
 /// inherits unless the runtime env sets its own — both passed in rather than
 /// read here so this stays pure (and so its tests don't depend on whatever
 /// `~/.codex/config.toml` or environment the developer happens to have).
-fn apply_codex_env_policy(
+pub(crate) fn apply_codex_env_policy(
     agent_type: AgentType,
     merged: &mut Vec<(String, String)>,
     initial_agent_mode: Option<&str>,
@@ -999,7 +999,7 @@ fn prompt_suggestions_env_key(agent_type: AgentType) -> Option<&'static str> {
 /// whose answer nothing shows. A connection that composes leaves the variable
 /// as the user set it, and a user's `false` keeps the prediction off
 /// everywhere.
-fn apply_prompt_suggestion_env_policy(
+pub(crate) fn apply_prompt_suggestion_env_policy(
     agent_type: AgentType,
     merged: &mut Vec<(String, String)>,
     prompt_suggestions: bool,
@@ -1766,7 +1766,7 @@ pub struct AgentConnection {
 /// [`binary_cache::cache_dir`] for consistency. Returns `None` — and the
 /// caller injects nothing — when the system cache dir is unknown or the
 /// directory can't be created: diagnostics must never block a connection.
-fn codex_app_server_log_dir() -> Option<String> {
+pub(crate) fn codex_app_server_log_dir() -> Option<String> {
     let dir = dirs::cache_dir()?
         .join("app.codeg")
         .join("acp-logs")
@@ -2299,6 +2299,23 @@ async fn build_agent(
         agent_type,
         &meta.distribution,
     );
+
+    if agent_type == AgentType::Codex {
+        let agent = crate::acp::codex_backend::build_agent(
+            meta,
+            runtime_env,
+            stderr_tail,
+            scratch,
+            prompt_suggestions,
+        )
+        .await?;
+        let agent = if cwd.is_dir() {
+            agent.with_current_dir(cwd)
+        } else {
+            agent
+        };
+        return Ok((agent, prompt_usage_mode));
+    }
 
     let agent = match meta.distribution {
         AgentDistribution::Npx { cmd, args, env, .. } => {

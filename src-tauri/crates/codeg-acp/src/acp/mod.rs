@@ -11,6 +11,7 @@ pub use codeg_protocol::acp::browser_tools;
 pub use codeg_protocol::acp::chat_authoring;
 pub mod chat_bridge;
 pub mod claude_model_picker;
+pub(crate) mod codex_backend;
 pub mod codex_catalog_commit;
 pub mod codex_catalog_refresh;
 pub mod codex_catalog_source;
