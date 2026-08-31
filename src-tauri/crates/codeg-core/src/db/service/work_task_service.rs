@@ -727,7 +727,20 @@ pub fn layer_agent_config(
     folder_default_agent: Option<String>,
 ) -> AgentTuple {
     if let Some(agent) = cfg.agent_type.clone() {
-        return (Some(agent), cfg.mode_id.clone(), cfg.config_values.clone());
+        let inherits = settings
+            .default_agent_type
+            .as_deref()
+            .or(folder_default_agent.as_deref())
+            == Some(agent.as_str());
+        let mode = cfg.mode_id.clone().or_else(|| {
+            inherits.then(|| settings.mode_id.clone()).flatten()
+        });
+        let values = if inherits && cfg.config_values.is_empty() {
+            settings.config_values.clone()
+        } else {
+            cfg.config_values.clone()
+        };
+        return (Some(agent), mode, values);
     }
     if let Some(agent) = settings.default_agent_type.clone() {
         return (
@@ -811,7 +824,7 @@ fn check_agent_pick(pick: Option<&str>) -> Result<(), DbError> {
 }
 
 /// Freeze a config that is not frozen yet: replace its selector tuple with
-/// the resolved one and stamp the marker. An explicit tuple is kept verbatim;
+/// the resolved one and stamp the marker. Explicit fields take precedence;
 /// nothing resolvable still freezes with no agent, so a later folder-settings
 /// change never configures the task silently. The label snapshot follows the
 /// source of the tuple.
@@ -825,16 +838,16 @@ pub async fn freeze_agent_config<C: ConnectionTrait>(
     }
     if cfg.agent_type.is_none() {
         let settings = settings_get_effective(conn, folder_id).await?;
-        let (agent, mode, values) = resolve_agent_config(conn, folder_id, cfg).await?;
         cfg.label_snapshot = if settings.default_agent_type.is_some() {
             settings.label_snapshot.clone()
         } else {
             None
         };
-        cfg.agent_type = agent;
-        cfg.mode_id = mode;
-        cfg.config_values = values;
     }
+    let (agent, mode, values) = resolve_agent_config(conn, folder_id, cfg).await?;
+    cfg.agent_type = agent;
+    cfg.mode_id = mode;
+    cfg.config_values = values;
     cfg.agent_config_frozen = true;
     Ok(())
 }
