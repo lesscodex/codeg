@@ -4,6 +4,7 @@ import type {ServerNotification} from '../../app-server';
 import type {TokenUsageBreakdown, TurnStatus} from '../../app-server/v2';
 import type {SessionState} from '../../CodexAcpServer';
 import type {QuotaMeta} from '../../QuotaMeta';
+import {CODEX_TURN_STARTED_METHOD} from '../../AcpExtensions';
 import {ACPSessionConnection} from '../../ACPSessionConnection';
 import {CodexSubagentEventRouter} from '../../subagents/CodexSubagentEventRouter';
 import {ClientCapabilities} from '../../tool-calls/ClientCapabilities';
@@ -47,6 +48,11 @@ describe('Token usage events', () => {
         ({mockFixture, sessionState} = setupPromptTestSession({sessionId}));
     });
 
+    function promptEvents() {
+        return mockFixture.getAcpConnectionEvents([])
+            .filter(event => event.method !== 'notify' || event.args[0] !== CODEX_TURN_STARTED_METHOD);
+    }
+
     async function prompt(notifications: ServerNotification[], status: TurnStatus = 'completed') {
         vi.mocked(mockFixture.getCodexAppServerClient().awaitTurnCompleted).mockImplementationOnce(async (threadId, turnId) => {
             for (const notification of notifications) mockFixture.sendServerNotification(notification);
@@ -62,7 +68,7 @@ describe('Token usage events', () => {
         ]);
 
         await expect(dump(response)).toMatchFileSnapshot('data/token-usage-end-turn.json');
-        await expect(dump(mockFixture.getAcpConnectionEvents([])[0])).toMatchFileSnapshot('data/token-usage-session-update.json');
+        await expect(dump(promptEvents()[0])).toMatchFileSnapshot('data/token-usage-session-update.json');
     });
 
     it('reports each context snapshot and sums all calls, including equally expensive ones', async () => {
@@ -74,7 +80,7 @@ describe('Token usage events', () => {
         ]);
 
         await expect(dump(response)).toMatchFileSnapshot('data/token-usage-multiple-updates.json');
-        await expect(dump(mockFixture.getAcpConnectionEvents([]))).toMatchFileSnapshot('data/token-usage-session-update-multiple.json');
+        await expect(dump(promptEvents())).toMatchFileSnapshot('data/token-usage-session-update-multiple.json');
     });
 
     it('keeps the usage reported before cancellation', async () => {

@@ -278,6 +278,7 @@ async function startReview(
             const response = await request.catch((err: unknown) => err);
             // The command list is published asynchronously after session/new; it is not part of the turn.
             const updates = fixture.getAcpConnectionEvents([])
+                .filter(event => event.method === "sessionUpdate")
                 .map(event => event.args[0].update)
                 .filter(update => update?.sessionUpdate !== "available_commands_update");
             return JSON.stringify({updates, response}, null, 2);
