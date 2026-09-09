@@ -2911,9 +2911,15 @@ impl Inner {
             open,
         } = resume;
         self.read_config_in(&open.cwd).await?;
-        let (initial, config, defaults) = self.prepare(&open);
+        let (initial, mut config, defaults) = self.prepare(&open);
         {
             let mut state = self.state();
+            if let Some(effort) = &state.overrides.effort {
+                config.insert(
+                    "model_reasoning_effort".into(),
+                    serde_json::Value::String(effort.clone()),
+                );
+            }
             state.resuming = true;
             if !replay {
                 state.goal.resumed();
@@ -3892,6 +3898,13 @@ impl CodexDriver {
         defaults: ThreadDefaults,
     ) -> Result<types::ThreadForkResponse, DriverError> {
         let inner = &self.inner;
+        let mut config = parent.config.clone();
+        if let Some(effort) = &inner.state().overrides.effort {
+            config.insert(
+                "model_reasoning_effort".into(),
+                serde_json::Value::String(effort.clone()),
+            );
+        }
         let params = ThreadForkParams {
             thread_id: parent.id.clone(),
             last_turn_id,
@@ -3901,7 +3914,7 @@ impl CodexDriver {
             approvals_reviewer: defaults.approvals_reviewer.clone(),
             sandbox: defaults.sandbox.clone(),
             permissions: defaults.permissions.clone(),
-            config: (!parent.config.is_empty()).then(|| parent.config.clone()),
+            config: (!config.is_empty()).then_some(config),
             developer_instructions: parent.instructions.clone(),
             exclude_turns: Some(true),
             ..ThreadForkParams::default()

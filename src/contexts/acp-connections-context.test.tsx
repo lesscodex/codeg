@@ -102,6 +102,7 @@ const h = vi.hoisted(() => {
     // Where a connection's advertised commands are filed for its transcripts.
     rememberAdvertisedCommands: vi.fn(),
     openSettingsWindow: vi.fn(async () => {}),
+    getSavedPrefsForConnect: vi.fn(),
     // Every `t(key, values)` this render made. The mock below still returns
     // the bare key (what most assertions compare against), so interpolated
     // values would otherwise be unobservable — this is how a test checks the
@@ -194,7 +195,7 @@ vi.mock("@/lib/advertised-commands-store", () => ({
 }))
 
 vi.mock("@/lib/selector-prefs-storage", () => ({
-  getSavedPrefsForConnect: () => ({ modeId: undefined, configValues: {} }),
+  getSavedPrefsForConnect: h.getSavedPrefsForConnect,
   saveModePreference: vi.fn(),
   saveConfigPreference: vi.fn(),
 }))
@@ -313,6 +314,11 @@ beforeEach(() => {
   h.acpCancel.mockReset()
   h.acpCancel.mockResolvedValue(undefined)
   h.acpCursorTrustWorkspace.mockReset()
+  h.getSavedPrefsForConnect.mockReset()
+  h.getSavedPrefsForConnect.mockReturnValue({
+    modeId: undefined,
+    configValues: {},
+  })
   h.tCalls.length = 0
   h.toastWarning.mockClear()
   h.toastError.mockClear()
@@ -1955,13 +1961,81 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "claude_code",
       "/tmp/x",
       "sess-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
     )
     expect(h.store!.getConnection(TAB)?.connectionId).toBe("respawned-conn")
+  })
+
+  it("does not apply agent-wide selector prefs when resuming a conversation", async () => {
+    h.getSavedPrefsForConnect.mockReturnValue({
+      modeId: "plan",
+      configValues: { model: "model-a" },
+    })
+
+    await connectOwner()
+
+    expect(h.acpConnect).toHaveBeenLastCalledWith(
+      "claude_code",
+      "/tmp/x",
+      "sess-1",
+      null,
+      null,
+      42,
+      undefined,
+      expect.anything()
+    )
+  })
+
+  it("applies agent-wide selector prefs only when creating a new conversation", async () => {
+    h.getSavedPrefsForConnect.mockReturnValue({
+      modeId: "plan",
+      configValues: { model: "model-a" },
+    })
+    h.acpFollowConversation.mockResolvedValue(null)
+    await mountProvider()
+
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x")
+    })
+
+    expect(h.getSavedPrefsForConnect).toHaveBeenCalledWith("claude_code", TAB)
+    expect(h.acpConnect).toHaveBeenLastCalledWith(
+      "claude_code",
+      "/tmp/x",
+      undefined,
+      "plan",
+      { model: "model-a" },
+      null,
+      undefined,
+      expect.anything()
+    )
+  })
+
+  it("keeps agent defaults out of a persisted conversation without a session id", async () => {
+    h.getSavedPrefsForConnect.mockReturnValue({
+      modeId: "plan",
+      configValues: { model: "another-conversations-model" },
+    })
+    h.acpFollowConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "claude_code", "/tmp/x", undefined, 42)
+    })
+    expect(h.acpConnect).toHaveBeenLastCalledWith(
+      "claude_code",
+      "/tmp/x",
+      undefined,
+      null,
+      null,
+      42,
+      undefined,
+      expect.anything()
+    )
+    expect(h.getSavedPrefsForConnect).not.toHaveBeenCalled()
   })
 
   it("rebuilds even when the backend no longer knows the connection", async () => {
@@ -1982,8 +2056,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "claude_code",
       "/tmp/x",
       "sess-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
@@ -2012,8 +2086,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "claude_code",
       "/tmp/x",
       "sess-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
@@ -2059,8 +2133,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "claude_code",
       "/tmp/x",
       "sess-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
@@ -2181,8 +2255,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "claude_code",
       "/tmp/x",
       "sess-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
@@ -2259,8 +2333,8 @@ describe("AcpConnectionsProvider reconnect (status-icon button)", () => {
       "claude_code",
       "/tmp/x",
       "minted-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
@@ -2319,8 +2393,8 @@ describe("AcpConnectionsProvider disconnect teardown confirmation", () => {
       "claude_code",
       "/tmp/x",
       "sess-1",
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.anything()
@@ -8800,13 +8874,13 @@ describe("a conversation that goes on with another agent", () => {
       "codex",
       expect.anything()
     )
-    // The session named here was the other agent's.
+    // The old session belongs to Claude. The existing row owns its selectors.
     expect(h.acpConnect).toHaveBeenCalledExactlyOnceWith(
       "codex",
       "/tmp/x",
       undefined,
-      undefined,
-      {},
+      null,
+      null,
       42,
       undefined,
       expect.objectContaining({ follow: true })

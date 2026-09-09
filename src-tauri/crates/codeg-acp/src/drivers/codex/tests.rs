@@ -868,6 +868,29 @@ async fn a_turn_codex_woke_up_for_is_not_the_prompt_s() {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(start_paused = true)]
+async fn resume_sends_the_conversations_model_and_effort_before_any_turn() {
+    let rig = rig(plain).await;
+    rig.driver.initialize(FENCE).await.unwrap();
+    let mut open = open_session();
+    open.initial_options = [("model", MODEL), ("effort", "high")]
+        .map(|(id, value)| InitialOption {
+            id: id.into(),
+            value: OptionValue::String(value.into()),
+        })
+        .into();
+    let resume = ResumeSession {
+        session_id: THREAD.into(),
+        store: None,
+        open,
+    };
+    rig.driver.resume_session(FENCE, resume).await.unwrap();
+    let params = params_of(&rig.fake, "thread/resume").await;
+    assert_eq!(params["model"], MODEL);
+    assert_eq!(params["config"]["model_reasoning_effort"], "high");
+    assert!(rig.fake.requests("turn/start").is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn resume_sends_the_path_and_never_a_model_provider() {
     let rig = rig(plain).await;
     rig.driver.initialize(FENCE).await.expect("initialize");
