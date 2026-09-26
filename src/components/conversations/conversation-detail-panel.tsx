@@ -143,6 +143,7 @@ import {
   useExtensionWorkspaceActionsWidth,
 } from "@/components/extensions/mounts/workspace-actions"
 import {
+  acknowledgeSessionMessageQueue,
   acpFork,
   acpStopAsyncTask,
   createChatConversation,
@@ -185,6 +186,12 @@ import {
 } from "@/components/chat/connection-blocking-prompts"
 import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
 import { notify } from "@/lib/notify"
+import { subscribe } from "@/lib/platform"
+import {
+  SESSION_MESSAGE_QUEUED_EVENT,
+  type SessionMessageQueuedEvent,
+} from "@/lib/session-message-events"
+import { acceptSessionMessageQueued } from "@/lib/session-message-queue"
 import {
   claimRuntimeSession,
   getConversationIdByExternalIdFromStore,
@@ -1067,6 +1074,35 @@ export const ConversationTabView = memo(function ConversationTabView({
   useEffect(() => {
     isViewerRef.current = conn.isViewer
   }, [conn.isViewer])
+  // MCP queue choices enter the same in-memory queue as the composer. The
+  // backend only forwards the request; this tab owns the existing FIFO,
+  // turn-end drain, and busy-race handling.
+  useEffect(() => {
+    let active = true
+    let unsubscribe: (() => void) | undefined
+    void subscribe<SessionMessageQueuedEvent>(
+      SESSION_MESSAGE_QUEUED_EVENT,
+      (payload) => {
+        if (!active) return
+        acceptSessionMessageQueued(
+          payload,
+          dbConvIdRef.current,
+          isViewerRef.current,
+          mqEnqueue,
+          acknowledgeSessionMessageQueue
+        )
+      }
+    )
+      .then((off) => {
+        if (active) unsubscribe = off
+        else off()
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+      unsubscribe?.()
+    }
+  }, [mqEnqueue])
   // The tab's connection is keyed by a stable tabId, but agent switching is
   // async — and a target known not to be installed is never connected to, so
   // nothing tears the old connection down. So `conn` can still describe the

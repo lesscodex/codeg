@@ -485,6 +485,50 @@ struct SpawnDedupKey {
     session_id: String,
 }
 
+/// Identity a caller expects when delivering a prompt to a persisted session.
+/// The generic linked-send API intentionally ignores caller ids once a
+/// connection is linked; session-directed sends opt into this stricter check.
+#[derive(Debug, Clone)]
+pub struct PromptSessionIdentity {
+    pub instance: AgentInstanceId,
+    pub external_id: String,
+    pub working_dir: PathBuf,
+    pub conversation_id: i32,
+    /// A resumed connection can be live before `send_prompt_linked` adopts the
+    /// persisted conversation row. `true` permits only `conversation_id == None`;
+    /// a different already-bound conversation is always rejected.
+    pub allow_unlinked: bool,
+}
+
+/// Snapshot used by a caller that created a resumed connection. A connection
+/// may be reused by another request before the original request decides to
+/// tear it down, so cleanup must prove this snapshot is still unchanged while
+/// holding the same prompt lock used by senders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptConnectionLease {
+    pub external_id: Option<String>,
+    pub conversation_id: Option<i32>,
+    pub turns_completed: u64,
+}
+
+fn validate_prompt_session_identity(
+    state: &crate::acp::SessionState,
+    expected: &PromptSessionIdentity,
+) -> Result<(), AcpError> {
+    let conversation_matches = state.conversation_id == Some(expected.conversation_id)
+        || (expected.allow_unlinked && state.conversation_id.is_none());
+    if state.agent_type != expected.instance.kind()
+        || session_host::of(&state.connection_id)
+            .is_some_and(|host| host.launch().instance != expected.instance)
+        || state.external_id.as_deref() != Some(expected.external_id.as_str())
+        || state.working_dir.as_ref() != Some(&expected.working_dir)
+        || !conversation_matches
+    {
+        return Err(AcpError::SessionIdentityMismatch);
+    }
+    Ok(())
+}
+
 /// Default upper bound on how long `spawn_agent` will hold the per-session
 /// dedup lock waiting for `SessionStarted`. Picked to comfortably cover
 /// cold-start agents (claude-code/codex warm: <2s; npx-fetched cold: 10–30s)
@@ -2104,6 +2148,7 @@ impl ConnectionManager {
             extras,
             None,
             None,
+            None,
         )
         .await
         .map_err(AcpError::from)
@@ -2137,6 +2182,7 @@ impl ConnectionManager {
         // The cut-off mark it took off the conversation
         // (`SessionState::cut_off_taken`).
         cut_off: Option<CutOff>,
+        expected_identity: Option<&PromptSessionIdentity>,
     ) -> Result<(), SendGateError> {
         // Reject an empty prompt BEFORE touching the concurrency gate. An empty
         // prompt produces no turn — and thus no `TurnComplete` to clear the gate
@@ -2178,6 +2224,9 @@ impl ConnectionManager {
             .await
             .map_err(|_| AcpError::ProcessExited)?;
         let mut s = state_arc.write().await;
+        if let Some(expected) = expected_identity {
+            validate_prompt_session_identity(&s, expected)?;
+        }
         // Stopped since the admission began: void, in the same critical
         // section as the enqueue below (a later stop ends the turn instead).
         // Not for an edited message: its stop boundary was before the
@@ -2280,6 +2329,70 @@ impl ConnectionManager {
         let connections = self.connections.lock().await;
         let conn = connections.get(conn_id).ok_or_else(|| self.gone(conn_id))?;
         Ok(conn.prompt_lock.clone())
+    }
+
+    pub async fn connection_instance(&self, conn_id: &str) -> Option<AgentInstanceId> {
+        self.connections
+            .lock()
+            .await
+            .get(conn_id)
+            .map(|conn| conn.instance().clone())
+    }
+
+    pub fn prompt_in_flight(state: &crate::acp::SessionState) -> bool {
+        hosted::turn_in_flight(state)
+    }
+
+    pub fn steering_available(state: &crate::acp::SessionState) -> bool {
+        steers_natively(&session_capabilities(state)) || state.feedback_tool_available
+    }
+
+    /// Snapshot the mutable session markers used to decide whether a freshly
+    /// resumed connection is still unclaimed by any prompt sender.
+    pub async fn prompt_connection_lease(&self, conn_id: &str) -> Option<PromptConnectionLease> {
+        let state = self.get_state(conn_id).await?;
+        let state = state.read().await;
+        Some(PromptConnectionLease {
+            external_id: state.external_id.clone(),
+            conversation_id: state.conversation_id,
+            turns_completed: hosted::turns_completed(&state),
+        })
+    }
+
+    /// Disconnect a connection only if no prompt has claimed it since the
+    /// caller captured `lease`. The check and removal are serialized by the
+    /// connection's prompt lock, so a request that has already sent (or is
+    /// currently sending) wins over cleanup from the request that spawned it.
+    /// Returns `true` only when this call actually removed the connection.
+    pub async fn disconnect_if_unclaimed(
+        &self,
+        conn_id: &str,
+        lease: &PromptConnectionLease,
+    ) -> Result<bool, AcpError> {
+        let prompt_lock = match self.clone_prompt_lock(conn_id).await {
+            Ok(lock) => lock,
+            Err(AcpError::ConnectionNotFound(_)) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        let _prompt_guard = prompt_lock.lock_owned().await;
+        let Some(state) = self.get_state(conn_id).await else {
+            return Ok(false);
+        };
+        {
+            let state = state.read().await;
+            let unchanged = state.external_id == lease.external_id
+                && state.conversation_id == lease.conversation_id
+                && hosted::turns_completed(&state) == lease.turns_completed
+                && !hosted::turn_in_flight(&state);
+            if !unchanged {
+                return Ok(false);
+            }
+        }
+        match self.disconnect(conn_id).await {
+            Ok(()) => Ok(true),
+            Err(AcpError::ConnectionNotFound(_)) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Send a prompt without linking a conversation row (an IM channel's
@@ -2407,6 +2520,7 @@ impl ConnectionManager {
                 extras,
                 admission.as_ref(),
                 guard.cut_off(),
+                None,
             )
             .await
         };
@@ -2709,6 +2823,7 @@ impl ConnectionManager {
             }),
             false,
             false,
+            None,
         )
         .await
     }
@@ -2816,6 +2931,41 @@ impl ConnectionManager {
         .await
     }
 
+    /// Send a prompt while re-checking the persisted target identity under the
+    /// same per-connection prompt lock used by the enqueue path. This is the
+    /// strict entry point for `send_session_message`; generic UI/delegation
+    /// callers retain the historical linked-send semantics above.
+    pub async fn send_prompt_linked_for_session(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        blocks: Vec<PromptInputBlock>,
+        folder_id: i32,
+        conversation_id: i32,
+        expected_identity: PromptSessionIdentity,
+    ) -> Result<Option<i32>, AcpError> {
+        self.send_on_connection(
+            db,
+            conn_id,
+            blocks,
+            Some(folder_id),
+            Some(conversation_id),
+            None,
+            None,
+            Vec::new(),
+            None,
+            None,
+            None,
+            PromptSource::user(),
+            None,
+            false,
+            false,
+            Some(expected_identity),
+        )
+        .await?
+        .into_result()
+    }
+
     /// [`Self::send_prompt_linked_with_suffix`] under `client_message_id`:
     /// the personal agent's first round of a dispatched session, whose
     /// `UserMessage` it knows its own turn by (`personal_agent::guide`).
@@ -2898,6 +3048,7 @@ impl ConnectionManager {
             None,
             continues_cut_off,
             false,
+            None,
         )
         .await
     }
@@ -2951,6 +3102,7 @@ impl ConnectionManager {
             prepared,
             continues_cut_off,
             there,
+            None,
         )
         .await
     }
@@ -2984,6 +3136,7 @@ impl ConnectionManager {
         // The conversation was just taken where this goes: its source isn't
         // looked at again.
         there: bool,
+        expected_identity: Option<PromptSessionIdentity>,
     ) -> Result<PromptSendOutcome, AcpError> {
         // Reject an empty prompt up front, BEFORE any side effects: linking /
         // creating the conversation row, flipping it to InProgress, or emitting
@@ -3100,7 +3253,7 @@ impl ConnectionManager {
 
         // The source the conversation goes on with comes first, before the
         // lock a change of it takes itself.
-        let looks = !there && !source.goes_on();
+        let looks = expected_identity.is_none() && !there && !source.goes_on();
         let stop = match looks {
             true => before::stop_of(self, conn_id, conversation_id).await,
             false => None,
@@ -3205,6 +3358,23 @@ impl ConnectionManager {
                 launch_dir,
             )
         };
+
+        if let Some(expected) = expected_identity.as_ref() {
+            if instance != expected.instance || conversation_id != Some(expected.conversation_id) {
+                return Err(AcpError::SessionIdentityMismatch);
+            }
+            let row = conversation::Entity::find_by_id(expected.conversation_id)
+                .one(&db.conn).await.map_err(|e| AcpError::protocol(e.to_string()))?
+                .ok_or(AcpError::SessionIdentityMismatch)?;
+            if row.deleted_at.is_some() || Some(row.folder_id) != folder_id
+                || row.external_id.as_deref() != Some(expected.external_id.as_str())
+                || row.agent_type != instance.kind().as_wire()
+                || crate::acp::delegation::instances::conversation_instance(instance.kind(), row.agent_instance.as_deref()) != instance {
+                return Err(AcpError::SessionIdentityMismatch);
+            }
+            let state = state_arc.read().await;
+            validate_prompt_session_identity(&state, expected)?;
+        }
 
         // A handle goes into the conversation it was kept for: checked again
         // here, under the prompt lock, against the row this connection is
@@ -3893,6 +4063,7 @@ impl ConnectionManager {
                         extras,
                         commit_with,
                         prompt_guard.cut_off(),
+                        expected_identity.as_ref(),
                     )
                     .await;
                 match on_record {
@@ -4060,7 +4231,7 @@ impl ConnectionManager {
 
     /// The user picked `mode` for the session on `conn_id`, before the agent
     /// hears of it.
-    pub(crate) async fn note_picked_mode(&self, conn_id: &str, mode: &str) {
+    pub async fn note_picked_mode(&self, conn_id: &str, mode: &str) {
         let Some((state, _)) = self.get_state_and_emitter(conn_id).await else {
             return;
         };
@@ -9329,6 +9500,7 @@ impl crate::acp::delegation::spawner::ConnectionSpawner for ConnectionManagerSpa
                 prepared,
                 false,
                 false,
+                None,
             )
             .await
             .and_then(PromptSendOutcome::into_result)
@@ -13307,6 +13479,77 @@ mod tests {
             .await
             .expect_err("should reject conversation_id without folder_id");
         assert!(matches!(err, AcpError::Protocol(_)));
+    }
+
+    #[tokio::test]
+    async fn send_prompt_linked_for_session_rechecks_identity_before_enqueue() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder_id = test_helpers::seed_folder(&db, "/tmp/strict-session").await;
+        let target =
+            conversation_service::create(&db.conn, folder_id, AgentType::ClaudeCode, None, None)
+                .await
+                .unwrap();
+        let mgr = ConnectionManager::new();
+        let conn_id = "strict-session-connection";
+        let mut commands = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/strict-session")),
+        )
+        .await;
+        let state = mgr.get_state(conn_id).await.unwrap();
+        {
+            let mut state = state.write().await;
+            state.external_id = Some("persisted-agent-session".into());
+            state.conversation_id = Some(target.id + 1);
+        }
+
+        let err = mgr
+            .send_prompt_linked_for_session(
+                &db,
+                conn_id,
+                one_text_block(),
+                folder_id,
+                target.id,
+                PromptSessionIdentity {
+                    instance: AgentInstanceId::default_for(AgentType::ClaudeCode),
+                    external_id: "persisted-agent-session".into(),
+                    working_dir: PathBuf::from("/tmp/strict-session"),
+                    conversation_id: target.id,
+                    allow_unlinked: false,
+                },
+            )
+            .await
+            .expect_err("a different bound conversation must be rejected");
+        assert!(matches!(err, AcpError::SessionIdentityMismatch));
+        assert!(
+            commands.try_recv().is_err(),
+            "identity failure must enqueue nothing"
+        );
+    }
+
+    #[tokio::test]
+    async fn disconnect_if_unclaimed_preserves_connection_claimed_by_another_send() {
+        let mgr = ConnectionManager::new();
+        let conn_id = "leased-connection";
+        let _commands = insert_live_connection(
+            &mgr,
+            conn_id,
+            AgentType::ClaudeCode,
+            Some(PathBuf::from("/tmp/leased")),
+        )
+        .await;
+        let state = mgr.get_state(conn_id).await.unwrap();
+        state.write().await.external_id = Some("leased-session".into());
+        let lease = mgr.prompt_connection_lease(conn_id).await.unwrap();
+
+        // Another request has admitted a turn. Cleanup from the request that
+        // originally spawned the connection must not interrupt it.
+        state.write().await.turn_in_flight = true;
+        assert!(!mgr.disconnect_if_unclaimed(conn_id, &lease).await.unwrap());
+        assert!(mgr.get_state(conn_id).await.is_some());
     }
 
     #[tokio::test]

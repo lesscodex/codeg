@@ -599,6 +599,9 @@ pub fn emit_sources_changed(emitter: &EventEmitter, kind: AgentType) {
         },
     );
 }
+/// An MCP queue choice is handed to the target tab's existing in-memory
+/// message queue; no second backend queue is created.
+pub const SESSION_MESSAGE_QUEUED_EVENT: &str = "session-message://queued";
 
 /// Unified event emission: serializes the payload exactly once and dispatches
 /// the shared `Arc<Value>` to both the Tauri webview and the web broadcaster.

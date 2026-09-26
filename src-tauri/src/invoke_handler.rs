@@ -561,6 +561,7 @@ mod group_12 {
         crate::commands::session_info::set_session_info_settings,
         crate::commands::after_restart::get_continue_after_restart,
         crate::commands::after_restart::set_continue_after_restart,
+        crate::commands::session_info::acknowledge_session_message_queue,
     }
 }
 
