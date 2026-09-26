@@ -6,3 +6,16 @@
 /// the resolver treats it as the authoritative ceiling so a pathological value
 /// can't blow up the UDS frame or the LLM context.
 pub const MAX_SESSION_MESSAGES: u32 = 200;
+
+use serde::{Deserialize, Serialize};
+
+/// How a `send_session_message` request should enter the target's existing
+/// conversation flow.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionMessageAction {
+    #[default]
+    Send,
+    Queue,
+    Steer,
+}
