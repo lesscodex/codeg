@@ -555,6 +555,7 @@ mod group_12 {
         crate::commands::question::set_question_settings,
         crate::commands::session_info::get_session_info_settings,
         crate::commands::session_info::set_session_info_settings,
+        crate::commands::session_info::acknowledge_session_message_queue,
     }
 }
 
