@@ -218,22 +218,11 @@ pub(super) async fn agent_env_overlay_from_db(
     Ok(setting_env_overlay(setting.as_ref()))
 }
 
-/// Commit a Codex settings change through the commit coordinator
-/// (`codex_catalog::commit_user_change_at`), into the `CODEX_HOME` the Codex
-/// launched with `env` reads.
 pub(super) async fn commit_codex_change(
-    env: &BTreeMap<String, String>,
-    change: &crate::commands::codex_catalog::CodexUserChange,
+    _env: &BTreeMap<String, String>,
+    _change: &crate::commands::codex_catalog::CodexUserChange,
 ) -> Result<(), AcpError> {
-    let home = native_path_for_write(AgentType::Codex, agent_native_home(AgentType::Codex, env))?;
-    crate::commands::codex_catalog::commit_user_change_at(
-        &home,
-        &crate::acp::codex_endpoint_catalog::EndpointCache::default(),
-        change,
-    )
-    .await
-    .map(|_| ())
-    .map_err(crate::commands::codex_catalog::to_acp_error)
+    Ok(())
 }
 
 /// The `CODEX_HOME` the default account's Codex runs in: its settings row's env

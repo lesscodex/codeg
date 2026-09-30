@@ -19,19 +19,16 @@
 //! What moved leaves the agent's variables, and so do copies of the CLI's own
 //! settings, which would hide a change made there. Conversations, automations
 //! and the rest that ran on the agent as it was go on with the source it
-//! became, and remember where it leads ([`remember_routes`]). What a CLI's own
-//! files hold stays, but for a provider's key in Codex's `auth.json` beside a
-//! ChatGPT login ([`codex::move_key`]).
+//! became, and remember where it leads ([`remember_routes`]). The CLI's own
+//! files are read only.
 //!
 //! # When it runs
 //!
 //! [`run`] at startup, before any agent can launch, until it has succeeded
 //! once ([`DONE_KEY`]). Each agent's rows are one transaction, which notes that
 //! they are done ([`AGENTS_DONE_KEY`]): what was saved for it is gone then, and
-//! judged a second time it could come out differently. Codex's files go before
-//! its rows: they say the same afterwards, so one broken off between the two
-//! comes to the same result when it is done again. What failed is tried again
-//! at the next start.
+//! judged a second time it could come out differently. What failed is tried
+//! again at the next start.
 //!
 //! What changes is copied first, and nothing changes without the copy. Until
 //! an agent's row is converted it names the provider picked for it, and the
@@ -56,7 +53,7 @@ use serde_json::{json, Map, Value};
 use codeg_protocol::agent::{AccountMode, AgentInstanceId, KeyForm, LastRoute, SourceType};
 
 use crate::acp::claude_model_picker as picker;
-use crate::acp::codex_catalog_commit::{CatalogError, AUTH_REL, CODEG_PROVIDER, CONFIG_REL};
+use crate::acp::codex_catalog_commit::CODEG_PROVIDER;
 use crate::acp::provider_binding::ResolvedBinding;
 use crate::agents::catalog;
 use crate::agents::resolver::is_credential_var;
@@ -158,8 +155,6 @@ enum ConversionError {
     Db(#[from] DbError),
     #[error("{}: {message}", path.display())]
     File { path: PathBuf, message: String },
-    #[error("Codex's files: {0}")]
-    Codex(CatalogError),
 }
 
 /// Convert this database, once. Call it as soon as the database is open and
@@ -253,15 +248,9 @@ async fn convert_agent(
 ) -> Result<(), ConversionError> {
     let saved = Saved::read(conn, kind, row).await?;
     let terminal = Terminal::read(kind, &saved.env, host);
-    // Files nobody can write to are no reason to leave the rows as they are,
-    // nor are converted rows one to leave the files.
-    let moved = match &terminal.codex {
-        Some(files) => move_codex_key(conn, files, &saved, backup).await,
-        None => Ok(()),
-    };
     let mut done = agents_done(conn).await?;
     if !done.insert(kind.as_wire().into_owned()) {
-        return moved;
+        return Ok(());
     }
     let plan = plan(&saved, &terminal);
     let changes = plan.changes(&saved);
@@ -278,49 +267,7 @@ async fn convert_agent(
     if changes {
         tracing::info!(target: "codeg_lib::source_conversion", agent = %kind.as_wire(), "converted to sources");
     }
-    moved
-}
-
-/// A provider's key that lies in Codex's `auth.json` beside a login goes to
-/// `config.toml`. The provider is the one picked for Codex, or one in its list:
-/// where this failed before, the pick is gone and its source is there.
-async fn move_codex_key(
-    conn: &DatabaseConnection,
-    files: &codex::Files,
-    saved: &Saved,
-    backup: &mut Backup,
-) -> Result<(), ConversionError> {
-    let mut providers = listed_endpoints(conn, saved.kind).await?;
-    providers.extend(saved.bound.as_ref().map(|bound| bound.endpoint.clone()));
-    let Some(provider) = files.key_to_move(&providers) else {
-        return Ok(());
-    };
-    for name in [CONFIG_REL, AUTH_REL] {
-        backup.file(&files.home.join(name), &format!("codex-{name}"))?;
-    }
-    codex::move_key(&files.home, provider)
-        .await
-        .map_err(ConversionError::Codex)
-}
-
-/// Where `kind`'s sources on a model provider lead.
-async fn listed_endpoints(
-    conn: &DatabaseConnection,
-    kind: AgentType,
-) -> Result<Vec<Endpoint>, DbError> {
-    let mut endpoints = Vec::new();
-    for row in agent_instance_service::added_rows(conn, Some(kind), false).await? {
-        let Some(id) = row.model_provider_id else {
-            continue;
-        };
-        let provider = model_provider::Entity::find_by_id(id).one(conn).await?;
-        endpoints.extend(provider.and_then(|provider| {
-            let protocol = row.model_provider_protocol.as_deref();
-            let binding = ResolvedBinding::of(kind, protocol, None, &provider)?;
-            Some(endpoint_of(&binding, &provider))
-        }));
-    }
-    Ok(endpoints)
+    Ok(())
 }
 
 /// Convert the agent settings of `kinds` a config-sync import wrote the way
@@ -1248,15 +1195,6 @@ impl Backup {
             .collect();
         let rows = json!({ "agent_setting": setting, "agent_instance": sources });
         self.write(&format!("{name}.json"), format!("{rows:#}").as_bytes())
-    }
-
-    /// A copy of `file`, where there is one.
-    fn file(&mut self, file: &Path, name: &str) -> Result<(), ConversionError> {
-        match std::fs::read(file) {
-            Ok(bytes) => self.write(name, &bytes),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(failed(file, error)),
-        }
     }
 
     fn write(&mut self, name: &str, bytes: &[u8]) -> Result<(), ConversionError> {

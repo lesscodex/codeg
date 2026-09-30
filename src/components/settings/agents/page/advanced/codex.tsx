@@ -35,6 +35,7 @@ export function CodexFiles() {
     <>
       <SettingCard>
         <SwitchSetting
+          disabled
           title={t("codex.suppressUnstableFeaturesWarning")}
           description={t("codex.suppressUnstableFeaturesWarningHint")}
           checked={suppressUnstableFeaturesWarning}
@@ -48,6 +49,7 @@ export function CodexFiles() {
         />
       </SettingCard>
       <ConfigText
+        readOnly
         field="codex-toml"
         title={t("codex.configTomlNative")}
         description={managed ? t("codex.managedKeysHint") : undefined}

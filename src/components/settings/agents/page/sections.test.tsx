@@ -218,20 +218,16 @@ describe("Advanced", () => {
     expect(configWritten(page)?.params).toEqual({ config_json: text })
   })
 
-  it("tells Codex's config.toml apart from what another one wrote", () => {
+  it("shows Codex's native configuration without editing it", () => {
     const page = agentPage(
       agentInfo({ agent_type: "codex", codex_config_toml: 'model = "a"\n' })
     )
     showSection(page, <AgentAdvancedSection />)
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "config.toml (native)" }),
-      { target: { value: 'model = "b"\n' } }
-    )
-    fireEvent.click(save())
-    expect(configWritten(page)?.params).toEqual({
-      codex_config_toml: 'model = "b"\n',
-      codex_config_toml_baseline: 'model = "a"\n',
-    })
+    const file = screen.getByRole("textbox", { name: "config.toml (native)" })
+    expect(file).toHaveValue('model = "a"\n')
+    expect(file).toHaveAttribute("readonly")
+    expect(screen.getByRole("switch")).toBeDisabled()
+    expect(page.writeConfig).not.toHaveBeenCalled()
   })
 })
 

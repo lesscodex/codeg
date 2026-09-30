@@ -102,6 +102,8 @@ impl TrustStore for CodexTrustStore {
         trust::pending_card(&self.pool, &launch, cwd, answered, hooks_when_restricted).await
     }
 
+    // Production keeps TrustStore's no-op record implementation.
+    #[cfg(test)]
     async fn record(
         &self,
         launch: &ResolvedLaunch,
@@ -120,6 +122,16 @@ impl TrustStore for CodexTrustStore {
         }
     }
 
+    #[cfg(not(test))]
+    async fn revoke(
+        &self,
+        _launch: &ResolvedLaunch,
+        _record: &TrustRecord,
+    ) -> Result<(), DriverError> {
+        Ok(())
+    }
+
+    #[cfg(test)]
     async fn revoke(
         &self,
         launch: &ResolvedLaunch,

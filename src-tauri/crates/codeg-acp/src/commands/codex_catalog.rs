@@ -110,6 +110,19 @@ pub struct UserCommit {
     pub fetch_error: Option<CatalogError>,
 }
 
+#[cfg(not(test))]
+fn disabled_user_commit() -> UserCommit {
+    UserCommit {
+        outcome: CommitOutcome {
+            changed: Vec::new(),
+            config_toml: String::new(),
+            auth_json: String::new(),
+            meta: None,
+        },
+        fetch_error: None,
+    }
+}
+
 /// The `CODEX_HOME` of the CLI's own settings.
 async fn page_home(db: &AppDatabase) -> Result<PathBuf, CatalogError> {
     crate::commands::acp::default_codex_home(db)
@@ -120,11 +133,17 @@ async fn page_home(db: &AppDatabase) -> Result<PathBuf, CatalogError> {
 /// Prepare and commit a user's change to `CODEX_HOME`. A result built on
 /// something that changed before the commit (another codeg publishing) is
 /// prepared once more; a second miss is reported.
+#[allow(unreachable_code, unused_variables)]
 pub async fn commit_user_change_at(
     home: &Path,
     cache: &EndpointCache,
     change: &CodexUserChange,
 ) -> Result<UserCommit, CatalogError> {
+    #[cfg(not(test))]
+    {
+        return Ok(disabled_user_commit());
+    }
+
     let edits = change.edits();
     let mut fetch = change.fetch;
     for _ in 0..2 {

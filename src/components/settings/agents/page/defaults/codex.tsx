@@ -85,6 +85,7 @@ export function CodexDefaults() {
         />
         {provider !== null && byKey ? (
           <SwitchSetting
+            disabled
             title={t("codex.enableWebsocket")}
             description={t("codex.enableWebsocketHint")}
             checked={extractCodexImportantValues(toml).supportsWebsockets}
@@ -160,6 +161,7 @@ function CodexSandboxFields() {
       ) : null}
       <SettingCard>
         <SelectSetting
+          disabled
           title={t("codex.approvalPolicyLabel")}
           value={policy}
           options={[
@@ -196,6 +198,7 @@ function CodexSandboxFields() {
             </p>
             {CODEX_GRANULAR_KEYS.map((key) => (
               <SwitchSetting
+                disabled
                 key={key}
                 title={t(`codex.granular_${key}`)}
                 checked={granular[key]}
@@ -212,6 +215,7 @@ function CodexSandboxFields() {
           </>
         ) : null}
         <SelectSetting
+          disabled
           title={t("codex.sandboxModeLabel")}
           description={
             shadowed
@@ -219,7 +223,6 @@ function CodexSandboxFields() {
               : `${t("codex.sandboxModeHint")} ${t("codex.sandboxModeSeedsPresetHint")}`
           }
           value={held.sandbox_mode ?? ""}
-          disabled={shadowed}
           options={[
             { value: "", label: t("codex.sandboxModeUnset") },
             ...CODEX_SANDBOX_MODE_VALUES.map((value) => ({
@@ -238,6 +241,7 @@ function CodexSandboxFields() {
               description={t("codex.writableRootsHint")}
             >
               <AgentTextField
+                readOnly
                 field="codex-writable-roots"
                 label={t("codex.writableRootsLabel")}
                 stored={workspace.writable_roots.join("\n")}
@@ -258,6 +262,7 @@ function CodexSandboxFields() {
               Object.keys(CODEX_WORKSPACE_SWITCHES) as CodexWorkspaceSwitch[]
             ).map((key) => (
               <SwitchSetting
+                disabled
                 key={key}
                 title={t(WORKSPACE_SWITCH_LABEL[key])}
                 checked={workspace[key]}
@@ -292,6 +297,7 @@ function CodexContextFields() {
     <SettingGroup title={t("codex.contextGroupTitle")}>
       <SettingCard>
         <SwitchSetting
+          disabled
           title={t("codex.largeContextLabel")}
           description={
             contextWindow === null ||
@@ -313,6 +319,7 @@ function CodexContextFields() {
           }
         />
         <TextSetting
+          disabled
           field="codex-auto-compact"
           title={t("codex.autoCompactLabel")}
           description={t("codex.autoCompactHint")}
@@ -409,6 +416,7 @@ function CodexOwnModels() {
   return (
     <OwnModels>
       <CodexModelListEditor
+        readOnly
         value={list}
         onChange={(next) => form.change({ list: next })}
         endpoint={endpoint}

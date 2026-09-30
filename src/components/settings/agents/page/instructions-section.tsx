@@ -33,6 +33,7 @@ export function AgentInstructionsSection() {
       <AgentTextField
         // What is typed belongs to the file it was typed for.
         field={`instructions:${path}`}
+        readOnly={agent.agent_type === "codex"}
         label={t("systemInstructions.label")}
         stored={agent.system_instructions_content ?? ""}
         write={(text) =>

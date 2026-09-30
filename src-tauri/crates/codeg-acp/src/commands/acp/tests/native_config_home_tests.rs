@@ -248,8 +248,7 @@ fn an_unlocatable_home_is_refused_not_defaulted() {
     assert_eq!(claude_global_config_path(&removed), None);
 }
 
-/// A Codex save whose home cannot be located is refused before anything
-/// is written, rather than committed into `~/.codex`.
+/// Disabled saves succeed without resolving a fallback home or writing to it.
 #[tokio::test]
 async fn a_codex_save_with_no_locatable_home_writes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
@@ -258,10 +257,8 @@ async fn a_codex_save_with_no_locatable_home_writes_nothing() {
     let change = crate::commands::codex_catalog::CodexUserChange::reapply(
         crate::acp::codex_catalog_commit::FetchPolicy::Never,
     );
-    let err = commit_codex_change(&env, &change)
-        .await
-        .expect_err("no home to write");
-    assert!(err.to_string().contains("cannot locate"), "{err}");
+    assert_eq!(agent_native_home(AgentType::Codex, &env), None);
+    commit_codex_change(&env, &change).await.unwrap();
     assert!(!home.exists());
 }
 

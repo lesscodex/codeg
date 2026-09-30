@@ -69,6 +69,7 @@ function CodexQuestions() {
   const { defaultModeRequestUserInput } = extractCodexImportantValues(toml)
   return (
     <SwitchSetting
+      disabled
       title={t("codex.enableDefaultModeRequestUserInput")}
       description={t("codex.enableDefaultModeRequestUserInputHint")}
       checked={defaultModeRequestUserInput}

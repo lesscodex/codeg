@@ -354,8 +354,7 @@ describe("AgentTrustSection", () => {
  * detail: nothing is left out and nothing opens a level of its own.
  */
 describe("AgentTrustSection in the phone UI", () => {
-  it("lists and revokes inline under MobileUiProvider", async () => {
-    const user = userEvent.setup()
+  it("shows Codex trust read-only under MobileUiProvider", async () => {
     vi.mocked(listSources).mockResolvedValue([CODEX])
     records = { codex: [CODEX_HOOK] }
     renderSection("codex", true)
@@ -365,17 +364,10 @@ describe("AgentTrustSection in the phone UI", () => {
     expect(within(list).getByText("Hooks")).toBeInTheDocument()
     expect(screen.queryByRole("link")).toBeNull()
 
-    await user.click(
+    expect(
       within(list).getByRole("button", { name: "Revoke /projects/app (Hooks)" })
-    )
-    await user.click(
-      within(await screen.findByRole("alertdialog")).getByRole("button", {
-        name: "Revoke",
-      })
-    )
-    await waitFor(() =>
-      expect(revokeTrustRecord).toHaveBeenCalledWith("codex", CODEX_HOOK)
-    )
+    ).toBeDisabled()
+    expect(revokeTrustRecord).not.toHaveBeenCalled()
   })
 
   it("shows the empty state under MobileUiProvider", async () => {

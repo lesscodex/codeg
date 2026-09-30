@@ -870,6 +870,10 @@ pub async fn acp_update_agent_config_core(
     db: &AppDatabase,
     emitter: &EventEmitter,
 ) -> Result<(), AcpError> {
+    if agent_type == AgentType::Codex {
+        return Ok(());
+    }
+
     let config_json = config_json.and_then(|raw| {
         let trimmed = raw.trim();
         if trimmed.is_empty() {
@@ -1095,6 +1099,10 @@ pub async fn acp_update_agent_config_and_refresh(
     data_dir: &Path,
     emitter: &EventEmitter,
 ) -> Result<usize, AcpError> {
+    if agent_type == AgentType::Codex {
+        return Ok(0);
+    }
+
     acp_update_agent_config_core(
         agent_type,
         config_json,
@@ -1137,6 +1145,10 @@ pub async fn acp_update_agent_config(
     db: State<'_, AppDatabase>,
     app: tauri::AppHandle,
 ) -> Result<usize, AcpError> {
+    if agent_type == AgentType::Codex {
+        return Ok(0);
+    }
+
     let app_data_dir = app
         .path()
         .app_data_dir()

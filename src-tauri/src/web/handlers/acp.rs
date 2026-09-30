@@ -963,6 +963,10 @@ pub async fn acp_update_agent_config(
     Extension(state): Extension<Arc<AppState>>,
     Json(params): Json<AcpUpdateAgentConfigParams>,
 ) -> Result<Json<usize>, AppCommandError> {
+    if params.agent_type == AgentType::Codex {
+        return Ok(Json(0));
+    }
+
     let emitter = state.emitter.clone();
     let affected = acp_commands::acp_update_agent_config_and_refresh(
         params.agent_type,

@@ -4,7 +4,7 @@
 use std::fs;
 
 use super::*;
-use crate::acp::codex_catalog_commit::{txn::JOURNAL_FILE, write_own_provider};
+use crate::acp::codex_catalog_commit::txn::JOURNAL_FILE;
 use crate::agents::resolver::managed_home_dir;
 use crate::db::test_helpers::{db_before, fresh_in_memory_db, migrate};
 
@@ -781,22 +781,20 @@ async fn assert_codex_converted(computer: &Computer) {
     assert_eq!(computer.env("codex").await, json!({"HTTPS_PROXY": PROXY}));
     // It began on whatever `codeg` was then.
     assert_eq!(computer.on(1).await, "");
-    let config: toml::Table = computer.file(".codex/config.toml").parse().expect("TOML");
-    let entry = &config["model_providers"]["codeg"];
-    assert_eq!(config["model_provider"].as_str(), Some("codeg"));
-    assert_eq!(entry["experimental_bearer_token"].as_str(), Some(KEY));
-    assert_eq!(entry["base_url"].as_str(), Some(RELAY_V1));
-    let auth: Value = serde_json::from_str(&computer.file(".codex/auth.json")).expect("JSON");
-    let login: Value = serde_json::from_str(LOGIN).expect("JSON");
-    assert_eq!(auth, json!({"auth_mode": "chatgpt", "tokens": login}));
+}
+
+async fn upgrade_codex_read_only(computer: &Computer) {
+    let files = || [".codex/config.toml", ".codex/auth.json"].map(|file| computer.file(file));
+    let before = files();
+    computer.upgrade().await;
+    assert_codex_converted(computer).await;
+    assert_eq!(files(), before);
 }
 
 #[tokio::test]
-async fn a_providers_key_beside_a_codex_login_goes_to_config_toml() {
+async fn codex_keeps_a_provider_key_beside_a_login() {
     let computer = codex_with_a_login_and_a_key().await;
-    let files = [".codex/config.toml", ".codex/auth.json"].map(|file| computer.file(file));
-    computer.upgrade().await;
-    assert_codex_converted(&computer).await;
+    upgrade_codex_read_only(&computer).await;
     assert_eq!(computer.note(AgentType::Codex).await, pair("Relay", "Relay"));
 
     let kept = computer.backups();
@@ -804,76 +802,18 @@ async fn a_providers_key_beside_a_codex_login_goes_to_config_toml() {
         .keys()
         .filter_map(|path| path.file_name()?.to_str())
         .collect();
-    assert_eq!(names, ["codex-auth.json", "codex-config.toml", "codex.json"]);
-    for file in files {
-        assert!(kept.values().any(|text| *text == file), "{file}");
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        for file in [".codex/config.toml", ".codex/auth.json"] {
-            let there = fs::metadata(computer.home().join(file)).expect("there");
-            assert_eq!(there.permissions().mode() & 0o777, 0o600, "{file}");
-        }
-    }
+    assert_eq!(names, ["codex.json"]);
 }
 
-/// Broken off after the files, before the rows: the next start comes to the
-/// same, and what the first one kept is still there.
 #[tokio::test]
-async fn a_codex_conversion_broken_off_after_its_files_is_finished() {
+async fn codex_keeps_a_key_already_present_in_both_files() {
     let computer = codex_with_a_login_and_a_key().await;
-    let config = computer.file(".codex/config.toml");
-    migrate(&computer.db).await;
-    let conn = &computer.db.conn;
-    let row = agent_setting_service::get_by_agent_type(conn, AgentType::Codex)
-        .await
-        .expect("read")
-        .expect("there");
-    let saved = Saved::read(conn, AgentType::Codex, row).await.expect("read");
-    let files = Terminal::read(AgentType::Codex, &saved.env, &computer.host())
-        .codex
-        .expect("Codex's files");
-    let mut backup = Backup::in_dir(&computer.data());
-    move_codex_key(conn, &files, &saved, &mut backup)
-        .await
-        .expect("moved");
-    assert!(computer.list("codex").await.is_empty());
-    let first = computer.backups();
-    assert_eq!(first.len(), 2);
-    assert!(first.values().any(|text| *text == config));
-
-    assert!(computer.convert().await);
-    assert_codex_converted(&computer).await;
-    let kept = computer.backups();
-    for (path, text) in &first {
-        assert_eq!(kept.get(path), Some(text), "{}", path.display());
-    }
-    // The second only had the rows to keep.
-    assert_eq!(kept.len(), 3);
-
-    let whole = codex_with_a_login_and_a_key().await;
-    whole.upgrade().await;
-    assert_eq!(computer.state().await, whole.state().await);
-}
-
-/// The same between the two files.
-#[tokio::test]
-async fn a_key_that_was_only_half_moved_is_moved() {
-    let computer = codex_with_a_login_and_a_key().await;
-    let home = computer.home().join(".codex");
-    let bound = Endpoint {
-        protocol: crate::models::model_provider::ProviderProtocol::OpenaiResponses,
-        base_url: RELAY_V1.to_owned(),
-        key: KEY.to_owned(),
-        as_api_key: false,
-    };
-    let provider = codex::Files::read(&home)
-        .key_to_move(&[bound])
-        .expect("a key to move");
-    write_own_provider(&home, provider).await.expect("written");
-    computer.upgrade().await;
-    assert_codex_converted(&computer).await;
+    let config = codex_config("codeg", RELAY_V1).replace(
+        "requires_openai_auth = true",
+        &format!("experimental_bearer_token = \"{KEY}\""),
+    );
+    computer.write(".codex/config.toml", config);
+    upgrade_codex_read_only(&computer).await;
 }
 
 /// Set up with something else in a terminal since: that is what Codex ran on,
@@ -1091,27 +1031,13 @@ async fn nothing_changes_without_a_backup() {
     assert_eq!(computer.env("gemini").await, Value::Null);
 }
 
-/// Codex's files wait while they can't be written. The rows don't: the
-/// provider picked is the first source at once, and by that one a later start
-/// knows the key.
 #[tokio::test]
-async fn codex_files_that_could_not_be_changed_are_at_a_later_start() {
+async fn codex_conversion_leaves_an_existing_journal_alone() {
     let computer = codex_with_a_login_and_a_key().await;
-    let files = || [".codex/config.toml", ".codex/auth.json"].map(|file| computer.file(file));
-    let before = files();
-    let in_the_way = computer.home().join(".codex").join(JOURNAL_FILE);
-    fs::write(&in_the_way, "{").expect("write");
-    migrate(&computer.db).await;
-    for _ in 0..2 {
-        assert!(!computer.convert().await);
-        assert_eq!(computer.list("codex").await, ["codex@relay"]);
-        assert_eq!(computer.env("codex").await, json!({"HTTPS_PROXY": PROXY}));
-        assert_eq!(files(), before);
-    }
-
-    fs::remove_file(in_the_way).expect("remove");
-    assert!(computer.convert().await);
-    assert_codex_converted(&computer).await;
+    let journal = computer.home().join(".codex").join(JOURNAL_FILE);
+    fs::write(&journal, "{").expect("write");
+    upgrade_codex_read_only(&computer).await;
+    assert_eq!(fs::read_to_string(journal).expect("read"), "{");
 }
 
 /// The folder of a source this database doesn't know (it is an older one that

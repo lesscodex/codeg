@@ -232,6 +232,7 @@ export function AgentTrustSection({ kind }: { kind: AgentType }) {
         <FolderRecords
           key={folder.id}
           folder={folder}
+          readOnly={kind === "codex"}
           name={sourceLabelOf(kinds, folder.id, tLabel)}
           // One needs no heading: the page already says whose it is.
           named={folders.length > 1}
@@ -260,12 +261,14 @@ export function AgentTrustSection({ kind }: { kind: AgentType }) {
 
 function FolderRecords({
   folder,
+  readOnly,
   name,
   named,
   retry,
   onRevoke,
 }: {
   folder: FolderTrust
+  readOnly: boolean
   name: string
   named: boolean
   retry: React.ReactNode
@@ -297,6 +300,7 @@ function FolderRecords({
           <RecordRow
             key={recordKey(record)}
             record={record}
+            readOnly={readOnly}
             onRevoke={() => onRevoke(record)}
           />
         ))}
@@ -309,9 +313,11 @@ function FolderRecords({
 
 function RecordRow({
   record,
+  readOnly,
   onRevoke,
 }: {
   record: TrustRecord
+  readOnly: boolean
   onRevoke: () => void
 }) {
   const t = useTranslations("WorkspaceTrust")
@@ -348,6 +354,7 @@ function RecordRow({
         size="xs"
         className="ms-auto"
         aria-label={t("records.revokeLabel", { path: record.path, subject })}
+        disabled={readOnly}
         onClick={onRevoke}
       >
         {t("records.revoke")}

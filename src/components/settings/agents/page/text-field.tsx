@@ -30,6 +30,7 @@ export interface AgentTextFieldProps {
   placeholder?: string
   /** Hidden until it is worked in: it holds credentials. */
   covered?: boolean
+  readOnly?: boolean
   className?: string
   /** Under the text area. */
   children?: ReactNode
@@ -44,6 +45,7 @@ export function AgentTextField({
   describeError,
   placeholder,
   covered = false,
+  readOnly = false,
   className,
   children,
 }: AgentTextFieldProps) {
@@ -74,6 +76,7 @@ export function AgentTextField({
       <div className="group relative">
         <Textarea
           aria-label={label}
+          readOnly={readOnly}
           value={text}
           onChange={(event) => {
             setText(event.target.value)
@@ -97,7 +100,7 @@ export function AgentTextField({
       {children}
       <SaveRow
         state={state}
-        dirty={dirty}
+        dirty={!readOnly && dirty}
         outdated={outdated}
         problem={problem}
         onSave={() => void store()}

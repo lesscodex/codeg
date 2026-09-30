@@ -2,16 +2,12 @@
 //! `auth.json`: v0.60.0 wrote a provider's address and key into them and
 //! passed none at a launch.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 
 use super::ran_on::{same_url, text, Endpoint, Env};
-use crate::acp::codex_catalog_commit::{
-    auth_api_key, lock_home, txn, write_own_provider, CatalogError, OwnProvider, Target, AUTH_REL,
-    CONFIG_REL,
-};
-use crate::acp::provider_models::parse_http_url;
+use crate::acp::codex_catalog_commit::{auth_api_key, AUTH_REL, CONFIG_REL};
 use crate::agents::resolver::CODEX_BUILT_IN_PROVIDER;
 
 const OPENAI_URL: &str = "https://api.openai.com/v1";
@@ -39,21 +35,17 @@ enum Stored {
 /// The provider `config.toml` names.
 struct Route {
     id: String,
-    name: String,
     base_url: Option<String>,
     credential: Credential,
 }
 
 pub(super) struct Files {
-    pub home: PathBuf,
     /// `None`: Codex can't read it, and doesn't start.
     route: Option<Route>,
     model: Option<String>,
     stored: Stored,
     /// The key in `auth.json`, in use or not.
     key: Option<String>,
-    /// `auth.json` has a ChatGPT login.
-    login: bool,
 }
 
 impl Files {
@@ -84,12 +76,10 @@ impl Files {
             _ => Stored::Nothing,
         };
         Self {
-            home: home.to_owned(),
             route: config.as_ref().map(route),
             model: setting("model"),
             stored,
             key,
-            login,
         }
     }
 
@@ -144,38 +134,6 @@ impl Files {
             _ => None,
         }
     }
-
-    /// The provider whose key lies in `auth.json` beside a login, as it goes
-    /// into `config.toml`: each is in the other's way there. `providers`: the
-    /// ones Codex has in Codeg, whose key that is even where the login was
-    /// used.
-    pub fn key_to_move(&self, providers: &[Endpoint]) -> Option<OwnProvider> {
-        let route = self.route.as_ref()?;
-        let key = self.key.as_ref().filter(|_| self.login)?;
-        let base_url = route.base_url.as_ref()?;
-        let moves = match &route.credential {
-            // The other half of a move that was cut short.
-            Credential::Token(token) => token == key,
-            Credential::Stored => {
-                matches!(self.stored, Stored::Key(_))
-                    || providers.iter().any(|provider| {
-                        same_url(base_url, &provider.base_url) && *key == provider.key
-                    })
-            }
-            _ => false,
-        };
-        let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b == b'-';
-        let takes_one = route.id != CODEX_BUILT_IN_PROVIDER
-            && route.id.bytes().all(plain)
-            && parse_http_url(base_url).is_ok();
-        (moves && takes_one).then(|| OwnProvider {
-            // Codex keeps the id with each conversation.
-            id: route.id.clone(),
-            name: route.name.clone(),
-            base_url: base_url.clone(),
-            key: key.clone(),
-        })
-    }
 }
 
 fn filled(value: Option<&toml::Value>) -> Option<String> {
@@ -189,7 +147,6 @@ fn route(config: &toml::Table) -> Route {
     if id == CODEX_BUILT_IN_PROVIDER {
         let base_url = filled(config.get("openai_base_url"));
         return Route {
-            name: id.clone(),
             id,
             base_url: Some(base_url.unwrap_or_else(|| OPENAI_URL.to_owned())),
             credential: Credential::Stored,
@@ -213,40 +170,8 @@ fn route(config: &toml::Table) -> Route {
         Credential::Nothing
     };
     Route {
-        name: filled(get("name")).unwrap_or_else(|| id.clone()),
         id,
         base_url: filled(get("base_url")),
         credential,
     }
-}
-
-/// Moves the key [`Files::key_to_move`] found. Done twice it changes nothing
-/// more, and cut short between the files Codex uses the same key as before.
-pub(super) async fn move_key(home: &Path, provider: OwnProvider) -> Result<(), CatalogError> {
-    let key = provider.key.clone();
-    write_own_provider(home, provider).await?;
-    let locked = lock_home(home).await?;
-    if let Some(auth) = without_key(locked.published().auth_text(), &key) {
-        let target = Target::write(AUTH_REL, auth.into_bytes());
-        txn::commit_files(locked.guard(), vec![target])?;
-    }
-    Ok(())
-}
-
-/// `auth.json` with its login alone; `None` when `key` isn't in it.
-fn without_key(auth: &str, key: &str) -> Option<String> {
-    if auth_api_key(auth).as_deref() != Some(key) {
-        return None;
-    }
-    let mut auth: Value = serde_json::from_str(auth).ok()?;
-    let fields = auth.as_object_mut()?;
-    fields.remove("OPENAI_API_KEY");
-    let by_key = fields
-        .get("auth_mode")
-        .and_then(Value::as_str)
-        .is_some_and(|mode| mode.trim().eq_ignore_ascii_case("apikey"));
-    if by_key {
-        fields.remove("auth_mode");
-    }
-    serde_json::to_string_pretty(&auth).ok()
 }
