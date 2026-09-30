@@ -215,6 +215,27 @@ afterEach(() => {
 })
 
 describe("MobileSettingsAgents", () => {
+  it("keeps Codex configuration read-only in the phone detail view", async () => {
+    vi.mocked(acpListAgents).mockResolvedValue([
+      agent({
+        agent_type: "codex",
+        registry_id: "codex-acp",
+        name: "Codex CLI",
+      }),
+    ])
+    renderPage("codex")
+
+    const { actions, codex } = enMessages.AcpAgentSettings
+    expect(
+      await screen.findByRole("button", { name: actions.saveCodexConfig })
+    ).toBeDisabled()
+    expect(
+      screen.getByRole("switch", {
+        name: codex.suppressUnstableFeaturesWarningAria,
+      })
+    ).toBeDisabled()
+  })
+
   it("opens an agent's details and comes back to the list with its draft and checks", async () => {
     vi.mocked(acpPreflight).mockImplementation(async (agentType) => ({
       agent_type: agentType,
