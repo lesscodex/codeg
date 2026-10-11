@@ -1445,6 +1445,20 @@ impl<C> ConnectionShell<C> {
         }
     }
 
+    pub(crate) async fn fork_detached(
+        &self,
+        fence: Fence,
+        source: &str,
+        at: ItemId,
+        legacy_reply: Option<(String, usize)>,
+    ) -> Result<super::Forked, DriverError> {
+        let driver = self.driver_for(fence).ok_or(DriverError::Closed)?;
+        let forking = driver
+            .forking()
+            .ok_or(DriverError::Unsupported { op: "fork" })?;
+        forking.fork_detached(fence, source, at, legacy_reply).await
+    }
+
     /// Tell the hosted agent the title its session goes by now (the user
     /// renamed the conversation); [`DriverError::Unsupported`] when it keeps
     /// none.

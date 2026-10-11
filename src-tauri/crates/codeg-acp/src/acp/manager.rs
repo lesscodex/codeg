@@ -38,7 +38,8 @@ use crate::acp::send_requests::SendRequests;
 use crate::acp::terminal_runtime::TerminalShellRuntimeConfig;
 use crate::acp::types::{
     AcpEvent, AgentOptionsSnapshot, ConfigStaleKind, ConnectionInfo, ConnectionStatus,
-    ForkResultInfo, PermissionAnswerOrigin, PromptCapabilitiesInfo, PromptInputBlock,
+    ForkResultInfo, HistoricalForkResultInfo, PermissionAnswerOrigin, PromptCapabilitiesInfo,
+    PromptInputBlock,
 };
 use crate::commands::after_restart::ThisRun;
 use crate::commands::history_transcript::ConversationHistory;
@@ -5322,6 +5323,349 @@ impl ConnectionManager {
                 )))
             }
         }
+    }
+
+    /// Old clients can name the native turn directly. Resolve it in the same
+    /// transcript as the current UI, so it cannot jump a session boundary.
+    pub async fn fork_turn(
+        &self,
+        conn_id: &str,
+        native: Option<String>,
+        rendered: Option<String>,
+    ) -> Result<Option<String>, AcpError> {
+        let Some(native) = native else {
+            return Ok(rendered);
+        };
+        let state = self
+            .get_state(conn_id)
+            .await
+            .ok_or(AcpError::ProcessExited)?;
+        let state = state.read().await;
+        if state.agent_type != AgentType::Codex || native.trim().is_empty() {
+            return Err(AcpError::protocol("A native Codex turn is required"));
+        }
+        let thread = state
+            .external_id
+            .as_deref()
+            .ok_or(AcpError::ProcessExited)?;
+        let shell = crate::driver::shell::shell_of(conn_id).ok_or(AcpError::ProcessExited)?;
+        let found = shell.read_transcript(|log| {
+            log.items().find_map(|item| {
+                let turn = item.turn_id.as_ref()?;
+                let same = crate::drivers::codex::items::turn_in_id(thread, &item.id)
+                    == Some(native.as_str());
+                same.then(|| turn.to_string())
+            })
+        });
+        found
+            .map(Some)
+            .ok_or_else(|| AcpError::protocol("No such turn in this Codex thread"))
+    }
+
+    #[codeg_macros::boxed_async]
+    pub async fn fork_session_historical(
+        &self,
+        db: &AppDatabase,
+        conn_id: &str,
+        link_conversation_id: Option<i32>,
+        link_folder_id: Option<i32>,
+        native_turn_id: Option<String>,
+        fork_from_turn_id: Option<String>,
+    ) -> Result<HistoricalForkResultInfo, AcpError> {
+        let (state, emitter) = self
+            .get_state_and_emitter(conn_id)
+            .await
+            .ok_or(AcpError::ProcessExited)?;
+        let extensions = if crate::acp::ext_launch::runs_fork_open() {
+            Some(crate::acp::ext_launch::open_fork(conn_id, &state).await?)
+        } else {
+            None
+        };
+        let guard = self.clone_prompt_lock(conn_id).await?.lock_owned().await;
+        not_while_moving(conn_id)?;
+        let hosted = hosted::of(conn_id).ok_or(AcpError::ProcessExited)?;
+        let shell = crate::driver::shell::shell_of(conn_id).ok_or(AcpError::ProcessExited)?;
+        let fence = shell.current();
+        let instance = hosted.launch().instance;
+        let (id, source, selection, unbound) = {
+            let s = state.read().await;
+            if instance.kind() != AgentType::Codex
+                || session_capabilities(&s).fork != ForkSupport::Checkpoint
+            {
+                return Err(AcpError::protocol(
+                    "This session does not support a Codex historical fork",
+                ));
+            }
+            if crate::acp::rewind::hold_blocks(s.rewind_hold.as_ref(), None) {
+                return Err(AcpError::TurnInProgress);
+            }
+            let id = s
+                .conversation_id
+                .or(link_conversation_id)
+                .ok_or_else(|| AcpError::protocol("No source conversation"))?;
+            if link_conversation_id.is_some_and(|linked| linked != id) {
+                return Err(AcpError::protocol("The source conversation changed"));
+            }
+            let source = s.external_id.clone().ok_or(AcpError::ProcessExited)?;
+            (
+                id,
+                source,
+                crate::acp::selection::selection_snapshot(&s).to_json(),
+                s.conversation_id.is_none(),
+            )
+        };
+        let row = conversation_service::get_by_id(&db.conn, id)
+            .await
+            .map_err(|e| AcpError::protocol(e.to_string()))?;
+        check_launch_instance(&db.conn, id, &instance).await?;
+        if row.external_id.as_deref() != Some(source.as_str())
+            || link_folder_id.is_some_and(|folder| row.folder_id != folder)
+        {
+            return Err(AcpError::protocol("The source session changed"));
+        }
+        let turn = self
+            .fork_turn(conn_id, native_turn_id, fork_from_turn_id)
+            .await?
+            .filter(|id| !id.trim().is_empty())
+            .map(TurnId::new)
+            .ok_or_else(|| AcpError::protocol("A historical fork requires a completed turn"))?;
+        if shell
+            .turn_status()
+            .open
+            .is_some_and(|open| open.turn.turn_id == turn)
+        {
+            return Err(AcpError::TurnInProgress);
+        }
+        let at = shell
+            .last_item_of(&turn)
+            .ok_or_else(|| AcpError::protocol("The selected turn is missing"))?;
+        if !in_current_segment(&db.conn, id, &instance, &at).await || shell.would_forget(&at, true)
+        {
+            return Err(AcpError::protocol(
+                "The selected turn belongs to an earlier agent or account",
+            ));
+        }
+        let legacy_reply = crate::drivers::codex::items::turn_in_id(&source, &at)
+            .filter(|native| crate::drivers::codex::items::is_counted_turn(native))
+            .and_then(|_| {
+                shell.read_transcript(|log| {
+                    let mut seen = HashMap::new();
+                    let mut last = None;
+                    for item in log.items().filter(|item| {
+                        item.parent_id.is_none() && label_of(&item.id) == label_of(&at)
+                    }) {
+                        if let codeg_protocol::agent::ItemBody::AssistantText { text } = &item.body
+                        {
+                            let n = seen.entry(text.as_str()).or_insert(0usize);
+                            if item.turn_id.as_ref() == Some(&turn) && !text.trim().is_empty() {
+                                last = Some((text.clone(), *n));
+                            }
+                            *n += 1;
+                        }
+                    }
+                    last
+                })
+            });
+        let came_back = CameBack::of(&db.conn, id).await?;
+        if let Some(launch) = extensions {
+            crate::acp::ext_launch::commit_fork(launch)?;
+        }
+        let db = db.conn.clone();
+        tokio::spawn(async move {
+            // Caller cancellation must not strand the copy before it has a row.
+            let _guard = guard;
+            let copy = tokio::time::timeout(
+                Duration::from_secs(30),
+                shell.fork_detached(fence, &source, at, legacy_reply),
+            )
+            .await
+            .map_err(|_| AcpError::protocol("Codex historical fork timed out"))?
+            .map_err(|e| AcpError::protocol(e.to_string()))?
+            .session_id;
+            let begins = match came_back {
+                Some(back) => Some((back.start.to_string(), back.start_in(&copy).await?)),
+                None => None,
+            };
+            {
+                let s = state.read().await;
+                if !shell.is_current(fence)
+                    || hosted.launch().instance != instance
+                    || s.external_id.as_deref() != Some(source.as_str())
+                    || s.conversation_id.is_some_and(|current| current != id)
+                {
+                    return Err(AcpError::protocol("The source changed during the fork"));
+                }
+            }
+            let (target, title) = Self::persist_historical_fork_outcome(
+                &db,
+                id,
+                copy.clone(),
+                source.clone(),
+                instance,
+                selection,
+                begins,
+            )
+            .await?;
+            let needs_link = unbound && state.read().await.conversation_id.is_none();
+            if needs_link {
+                emit_with_state(
+                    &state,
+                    &emitter,
+                    AcpEvent::ConversationLinked {
+                        conversation_id: id,
+                        folder_id: row.folder_id,
+                        parent_conversation_id: None,
+                        parent_tool_use_id: None,
+                    },
+                )
+                .await;
+            }
+            crate::commands::conversation_ops::emit_conversation_upsert(&emitter, &db, target)
+                .await;
+            Ok(HistoricalForkResultInfo {
+                forked_session_id: copy,
+                original_session_id: source,
+                forked_conversation_id: target,
+                forked_conversation_title: title,
+            })
+        })
+        .await
+        .map_err(|e| AcpError::protocol(e.to_string()))?
+    }
+
+    async fn persist_historical_fork_outcome(
+        db_conn: &DatabaseConnection,
+        source_conversation_id: i32,
+        forked_session_id: String,
+        original_session_id: String,
+        instance: AgentInstanceId,
+        selection: String,
+        begins: Option<(String, String)>,
+    ) -> Result<(i32, Option<String>), AcpError> {
+        use sea_orm::sea_query::Expr;
+        use sea_orm::{ColumnTrait, QueryFilter};
+
+        if forked_session_id.is_empty() || forked_session_id == original_session_id {
+            return Err(AcpError::protocol(
+                "historical fork returned an invalid session id".to_string(),
+            ));
+        }
+
+        db_conn
+            .transaction::<_, (i32, Option<String>), sea_orm::DbErr>(|txn| {
+                Box::pin(async move {
+                    // Claim SQLite's writer lock without changing any source
+                    // value. This keeps the source snapshot current and
+                    // prevents a concurrent rename/delete or target insert
+                    // from interposing between the read and INSERT, while the
+                    // source conversation remains bound to S1.
+                    let claimed = conversation::Entity::update_many()
+                        .col_expr(
+                            conversation::Column::UpdatedAt,
+                            Expr::col(conversation::Column::UpdatedAt),
+                        )
+                        .filter(conversation::Column::Id.eq(source_conversation_id))
+                        .filter(conversation::Column::DeletedAt.is_null())
+                        .exec(txn)
+                        .await?;
+                    if claimed.rows_affected == 0 {
+                        return Err(sea_orm::DbErr::Custom(format!(
+                            "conversation {source_conversation_id} not found or deleted"
+                        )));
+                    }
+
+                    let source = conversation::Entity::find_by_id(source_conversation_id)
+                        .one(txn)
+                        .await?
+                        .ok_or_else(|| {
+                            sea_orm::DbErr::Custom(format!(
+                                "conversation {source_conversation_id} not found"
+                            ))
+                        })?;
+                    if source.agent_type != instance.kind().as_wire()
+                        || crate::acp::delegation::instances::conversation_instance(
+                            instance.kind(),
+                            source.agent_instance.as_deref(),
+                        ) != instance
+                        || source.external_id.as_deref() != Some(&original_session_id)
+                    {
+                        return Err(sea_orm::DbErr::Custom(
+                            "The source conversation changed during the fork".into(),
+                        ));
+                    }
+
+                    let clean_title = source.title.as_ref().map(|title| {
+                        title
+                            .strip_prefix("[Fork]")
+                            .map(str::trim_start)
+                            .unwrap_or(title.as_str())
+                            .to_string()
+                    });
+                    let forked_title = clean_title.as_ref().map(|title| format!("[Fork] {title}"));
+                    let now = chrono::Utc::now();
+                    let target = conversation::ActiveModel {
+                        id: NotSet,
+                        folder_id: Set(source.folder_id),
+                        title: Set(forked_title.clone()),
+                        title_locked: Set(forked_title.is_some() || source.title_locked),
+                        agent_type: Set(source.agent_type.clone()),
+                        // S2 is forked at a completed historical turn and has
+                        // no prompt running yet. Its independent connection
+                        // will move the row back to InProgress on the first
+                        // prompt, just like any resumed completed conversation.
+                        status: Set(ConversationStatus::PendingReview),
+                        kind: Set(source.kind.clone()),
+                        model: Set(source.model.clone()),
+                        git_branch: Set(source.git_branch.clone()),
+                        external_id: Set(Some(forked_session_id.clone())),
+                        parent_id: Set(source.parent_id),
+                        parent_tool_use_id: Set(source.parent_tool_use_id.clone()),
+                        delegation_call_id: Set(source.delegation_call_id.clone()),
+                        message_count: Set(source.message_count),
+                        created_at: Set(now),
+                        updated_at: Set(now),
+                        deleted_at: Set(None),
+                        pinned_at: Set(None),
+                        origin_cwd: Set(source.origin_cwd.clone()),
+                        assistant_id: Set(source.assistant_id),
+                        assistant_snapshot: Set(source.assistant_snapshot.clone()),
+                        bot_uid: Set(source.bot_uid.clone()),
+                        source: Set(source.source.clone()),
+                        selector_state: Set(Some(selection)),
+                        agent_instance: Set(source.agent_instance),
+                        instance_pinned: Set(source.instance_pinned),
+                        cut_off_at: Set(None),
+                        background_work: Set(None),
+                        turn_failed: Set(false),
+                        turn_ended_at: Set(None),
+                        read_through_at: Set(None),
+                    };
+                    let inserted = target.insert(txn).await?;
+                    let copy_of = |start: &str| {
+                        begins
+                            .as_ref()
+                            .filter(|(old, _)| old == start)
+                            .map(|(_, copy)| copy.clone())
+                    };
+                    let fork = ForkedSession {
+                        conversation_id: inserted.id,
+                        session_id: &forked_session_id,
+                        item: &copy_of,
+                    };
+                    copy_moves_for_fork(txn, source_conversation_id, inserted.id, &fork)
+                        .await
+                        .map_err(|e| sea_orm::DbErr::Custom(e.to_string()))?;
+                    crate::db::service::conversation_tag_service::copy_conversation_tags(
+                        txn,
+                        source_conversation_id,
+                        inserted.id,
+                    )
+                    .await?;
+                    Ok((inserted.id, inserted.title))
+                })
+            })
+            .await
+            .map_err(|error| AcpError::protocol(error.to_string()))
     }
 
     /// Persist the two-row fork layout: re-point the current row at S2 under a
@@ -14043,6 +14387,58 @@ mod tests {
     }
 
     // ---------- fork_session ----------
+
+    #[tokio::test]
+    async fn historical_copies_never_rebind_the_source_or_each_other() {
+        use crate::db::test_helpers;
+        let db = test_helpers::fresh_in_memory_db().await;
+        let folder = test_helpers::seed_folder(&db, "/fork-history").await;
+        let row = conversation_service::create(
+            &db.conn,
+            folder,
+            AgentType::Codex,
+            Some("Topic".into()),
+            None,
+        )
+        .await
+        .unwrap();
+        conversation_service::bind_external_id(&db.conn, row.id, "original", &[])
+            .await
+            .unwrap();
+        let original = conversation_service::get_by_id(&db.conn, row.id)
+            .await
+            .unwrap();
+        for copy in ["first", "second"] {
+            let (id, _) = ConnectionManager::persist_historical_fork_outcome(
+                &db.conn,
+                row.id,
+                copy.into(),
+                "original".into(),
+                codeg_protocol::agent::AgentInstanceId::default_for(AgentType::Codex),
+                "{}".into(),
+                None,
+            )
+            .await
+            .unwrap();
+            let target = conversation::Entity::find_by_id(id)
+                .one(&db.conn)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_ne!(id, row.id);
+            assert_eq!(target.external_id.as_deref(), Some(copy));
+            assert_eq!(target.title.as_deref(), Some("[Fork] Topic"));
+            assert_eq!(target.selector_state.as_deref(), Some("{}"));
+            assert_eq!(target.read_through_at, None);
+            assert_eq!(target.turn_ended_at, None);
+        }
+        let after = conversation_service::get_by_id(&db.conn, row.id)
+            .await
+            .unwrap();
+        assert_eq!(after.external_id, original.external_id);
+        assert_eq!(after.updated_at, original.updated_at);
+        assert_eq!(after.title, original.title);
+    }
 
     #[tokio::test]
     async fn fork_session_writes_atomic_two_row_layout() {

@@ -1438,6 +1438,30 @@ async fn late_frames_of_a_forks_parent_change_nothing() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn detached_fork_keeps_the_running_turn_on_its_parent() {
+    let rig = session(plain).await;
+    let native = running(&rig).await;
+    let fork = rig.driver.forking().expect("forking");
+    let reply = |turn: &str| history_id(SEGMENT, THREAD, turn, HistoryRef::Message { ordinal: 1 });
+    fork.fork_detached(FENCE, THREAD, reply(&native), None)
+        .await
+        .expect_err("still running");
+    assert!(rig.fake.requests("thread/fork").is_empty());
+    let copy = fork
+        .fork_detached(FENCE, THREAD, reply("previous"), None)
+        .await
+        .expect("forked");
+    assert_eq!(copy.session_id, FORK);
+    let params = params_of(&rig.fake, "thread/fork").await;
+    assert_eq!(params["lastTurnId"], "previous");
+    assert_eq!(params["threadId"], THREAD);
+    let released = sent(&rig.fake, "thread/unsubscribe", 1).await;
+    assert_eq!(released[0]["params"]["threadId"], FORK);
+    complete(&rig.fake, &native, "completed");
+    until(&rig.host, "the parent's end", |log| !ends(log).is_empty()).await;
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_running_turn_refuses_a_fork() {
     let rig = session(plain).await;
     let native = running(&rig).await;

@@ -2760,6 +2760,29 @@ mod prompt_outcome_tests {
     }
 }
 
+/// Result of a Codex historical fork. Unlike [`ForkResultInfo`], this flow
+/// leaves the source conversation/session untouched and creates the returned
+/// conversation for the forked session.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoricalForkResultInfo {
+    pub forked_session_id: String,
+    pub original_session_id: String,
+    pub forked_conversation_id: i32,
+    pub forked_conversation_title: Option<String>,
+}
+
+/// Result of the shared `acp_fork` command. The standard fork-send response
+/// keeps its historical wire shape; a detached historical fork returns the
+/// target conversation instead. Untagged serialization preserves both shapes
+/// for existing clients while letting the same command route both operations.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum AcpForkResult {
+    Standard(ForkResultInfo),
+    Historical(HistoricalForkResultInfo),
+}
+
 #[cfg(test)]
 mod envelope_tests {
     use super::*;

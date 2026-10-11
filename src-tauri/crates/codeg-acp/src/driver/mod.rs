@@ -511,6 +511,19 @@ pub trait Forking: Send + Sync {
     /// Fork at `at` (`checkpoint`), or at the tip when `None`. On `Ok` the
     /// driver's session is the fork; on `Err` it is still the parent.
     async fn fork(&self, fence: Fence, at: Option<ItemId>) -> Result<Forked, DriverError>;
+
+    /// Copy through a completed turn without transferring this connection to the copy.
+    async fn fork_detached(
+        &self,
+        _fence: Fence,
+        _source: &str,
+        _at: ItemId,
+        _legacy_reply: Option<(String, usize)>,
+    ) -> Result<Forked, DriverError> {
+        Err(DriverError::Unsupported {
+            op: "detached fork",
+        })
+    }
 }
 
 #[async_trait]

@@ -24,7 +24,7 @@ use crate::acp::types::{
     DiagnosticsVerdict, GrokSettings, GrokStructuredConfig,
 };
 #[cfg(feature = "tauri-runtime")]
-use crate::acp::types::{ConnectionInfo, ForkResultInfo, PromptInputBlock};
+use crate::acp::types::{AcpForkResult, ConnectionInfo, HistoricalForkResultInfo, PromptInputBlock};
 use crate::db::service::agent_setting_service;
 use crate::db::service::model_provider_service;
 use crate::db::AppDatabase;
@@ -138,7 +138,7 @@ pub use self::connect::testing as connect_testing;
 pub use self::connect::{
     __cmd__acp_answer_plan_approval, __cmd__acp_answer_question, __cmd__acp_cancel,
     __cmd__acp_connect, __cmd__acp_describe_agent_options, __cmd__acp_disconnect,
-    __cmd__acp_find_connection_for_conversation, __cmd__acp_fork, __cmd__acp_get_prompt_original,
+    __cmd__acp_find_connection_for_conversation, __cmd__acp_fork, __cmd__acp_fork_at_turn, __cmd__acp_get_prompt_original,
     __cmd__acp_get_session_snapshot, __cmd__acp_get_session_snapshot_by_conversation,
     __cmd__acp_goal_control, __cmd__acp_list_connections, __cmd__acp_prompt,
     __cmd__acp_prompts_sent, __cmd__acp_respond_permission, __cmd__acp_set_composer_mode,
@@ -147,7 +147,7 @@ pub use self::connect::{
     __tauri_command_name_acp_answer_question, __tauri_command_name_acp_cancel,
     __tauri_command_name_acp_connect, __tauri_command_name_acp_describe_agent_options,
     __tauri_command_name_acp_disconnect, __tauri_command_name_acp_find_connection_for_conversation,
-    __tauri_command_name_acp_fork, __tauri_command_name_acp_get_prompt_original,
+    __tauri_command_name_acp_fork, __tauri_command_name_acp_fork_at_turn, __tauri_command_name_acp_get_prompt_original,
     __tauri_command_name_acp_get_session_snapshot,
     __tauri_command_name_acp_get_session_snapshot_by_conversation,
     __tauri_command_name_acp_goal_control, __tauri_command_name_acp_list_connections,
@@ -156,7 +156,7 @@ pub use self::connect::{
     __tauri_command_name_acp_set_config_option, __tauri_command_name_acp_set_mode,
     __tauri_command_name_acp_stop_async_task, __tauri_command_name_acp_touch_connection,
     acp_answer_plan_approval, acp_answer_question, acp_cancel, acp_connect,
-    acp_describe_agent_options, acp_disconnect, acp_find_connection_for_conversation, acp_fork,
+    acp_describe_agent_options, acp_disconnect, acp_find_connection_for_conversation, acp_fork, acp_fork_at_turn,
     acp_get_prompt_original, acp_get_session_snapshot, acp_get_session_snapshot_by_conversation,
     acp_goal_control, acp_list_connections, acp_prompt, acp_prompts_sent, acp_respond_permission,
     acp_set_composer_mode, acp_set_config_option, acp_set_mode, acp_stop_async_task,

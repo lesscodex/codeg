@@ -3884,8 +3884,118 @@ impl Steering for CodexDriver {
     }
 }
 
+impl CodexDriver {
+    async fn copy_thread(
+        &self,
+        parent: &ThreadInfo,
+        last_turn_id: Option<String>,
+        defaults: ThreadDefaults,
+    ) -> Result<types::ThreadForkResponse, DriverError> {
+        let inner = &self.inner;
+        let params = ThreadForkParams {
+            thread_id: parent.id.clone(),
+            last_turn_id,
+            model: defaults.model.clone(),
+            cwd: Some(parent.cwd.clone()),
+            approval_policy: defaults.approval_policy.clone(),
+            approvals_reviewer: defaults.approvals_reviewer.clone(),
+            sandbox: defaults.sandbox.clone(),
+            permissions: defaults.permissions.clone(),
+            config: (!parent.config.is_empty()).then(|| parent.config.clone()),
+            developer_instructions: parent.instructions.clone(),
+            exclude_turns: Some(true),
+            ..ThreadForkParams::default()
+        };
+        let forked = inner
+            .call_ok(session::with_unarchive(
+                &inner.transport,
+                &parent.id,
+                || inner.transport.call::<ThreadFork>(&params),
+            ))
+            .await?;
+        if forked.thread.id.is_empty() || forked.thread.id == parent.id {
+            return Err(requests::invalid_input("Codex did not return a new thread"));
+        }
+        let changed_profile = params
+            .permissions
+            .as_ref()
+            .zip(forked.active_permission_profile.as_ref())
+            .is_some_and(|(expected, actual)| *expected != actual.id);
+        let lost_read_only = matches!(params.sandbox, Some(types::SandboxMode::ReadOnly))
+            && forked
+                .sandbox
+                .as_ref()
+                .is_some_and(|policy| !matches!(policy, types::SandboxPolicy::ReadOnly(_)));
+        if changed_profile || lost_read_only {
+            inner.unsubscribe(&forked.thread.id).await;
+            return Err(requests::invalid_input(
+                "Codex changed the fork's permission profile",
+            ));
+        }
+        Ok(forked)
+    }
+}
+
 #[async_trait]
 impl Forking for CodexDriver {
+    async fn fork_detached(
+        &self,
+        fence: Fence,
+        source: &str,
+        at: ItemId,
+        legacy_reply: Option<(String, usize)>,
+    ) -> Result<Forked, DriverError> {
+        let inner = &self.inner;
+        inner.check(fence)?;
+        let parent = inner.root_thread()?;
+        if parent.id != source {
+            return Err(DriverError::Closed);
+        }
+        let (mut native, defaults) = {
+            let state = inner.state();
+            let native = state
+                .items
+                .native_turn_of(source, &at)
+                .ok_or(DriverError::NotRecorded)?;
+            if state
+                .turns
+                .active()
+                .is_some_and(|active| active.id == native)
+            {
+                return Err(requests::invalid_input("This turn has not finished"));
+            }
+            let mut defaults = ThreadDefaults::of(&state.overrides, &state.sources);
+            defaults.model = state.current_model();
+            (native, defaults)
+        };
+        if items::is_counted_turn(&native) {
+            let (text, occurrence) = legacy_reply.ok_or(DriverError::NotRecorded)?;
+            let turns = inner
+                .call_ok(session::list_turns(&inner.transport, source))
+                .await?;
+            let replies = turns.iter().flat_map(|turn| {
+                turn.items.iter().filter_map(move |item| match item {
+                    ThreadItem::AgentMessage(message) => Some((turn, message)),
+                    _ => None,
+                })
+            });
+            let (turn, _) = replies.clone().find(|(_, msg)| {
+                at.as_str().rsplit_once(":i:").is_some_and(|(_, id)| id == msg.id)
+            }).or_else(|| replies.filter(|(_, msg)| {
+                codeg_history::parsers::codex_agent_message_text::render_agent_message_text(&msg.text, &parent.cwd) == text
+            }).nth(occurrence)).ok_or(DriverError::NotRecorded)?;
+            if matches!(turn.status, TurnStatus::InProgress) || turn.id.is_empty() {
+                return Err(DriverError::NotRecorded);
+            }
+            native.clone_from(&turn.id);
+        }
+        let forked = self.copy_thread(&parent, Some(native), defaults).await?;
+        let session_id = forked.thread.id;
+        // The new tab resumes the copy on its own connection.
+        inner.unsubscribe(&session_id).await;
+        Ok(Forked { session_id })
+    }
+
     async fn fork(&self, fence: Fence, at: Option<ItemId>) -> Result<Forked, DriverError> {
         let inner = &self.inner;
         inner.check(fence)?;
@@ -3907,25 +4017,7 @@ impl Forking for CodexDriver {
             defaults.model = state.current_model();
             (last_turn_id, defaults)
         };
-        let params = ThreadForkParams {
-            thread_id: parent.id.clone(),
-            last_turn_id,
-            model: defaults.model.clone(),
-            cwd: Some(parent.cwd.clone()),
-            approval_policy: defaults.approval_policy.clone(),
-            approvals_reviewer: defaults.approvals_reviewer.clone(),
-            sandbox: defaults.sandbox.clone(),
-            permissions: defaults.permissions.clone(),
-            config: (!parent.config.is_empty()).then(|| parent.config.clone()),
-            developer_instructions: parent.instructions.clone(),
-            exclude_turns: Some(true),
-            ..ThreadForkParams::default()
-        };
-        let forked = inner
-            .call_ok(session::with_unarchive(&inner.transport, &parent.id, || {
-                inner.transport.call::<ThreadFork>(&params)
-            }))
-            .await?;
+        let forked = self.copy_thread(&parent, last_turn_id, defaults).await?;
         let effective = Effective::from_fork(&forked);
         let session_id = forked.thread.id;
         // The last step that can fail comes before the parent is let go.

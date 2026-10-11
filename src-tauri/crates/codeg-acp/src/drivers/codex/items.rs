@@ -1531,7 +1531,7 @@ impl Items {
 
 /// The turn an id of `thread` names (`<segment>:codex:<thread>:<turn>:…`,
 /// `codeg_history::item_ids::codex`).
-fn turn_in_id<'a>(thread: &str, id: &'a ItemId) -> Option<&'a str> {
+pub(crate) fn turn_in_id<'a>(thread: &str, id: &'a ItemId) -> Option<&'a str> {
     let (_segment, rest) = id.as_str().split_once(':')?;
     let rest = rest.strip_prefix(ids::PROVIDER)?.strip_prefix(':')?;
     let rest = rest.strip_prefix(thread)?.strip_prefix(':')?;

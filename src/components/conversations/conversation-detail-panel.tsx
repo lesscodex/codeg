@@ -532,6 +532,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   )
   const folderId = ownFolderId ?? 0
   const {
+    openTab,
     bindConversationTab,
     setChatDraftWorkingDir,
     setTabRuntimeConversationId,
@@ -2212,21 +2213,59 @@ export const ConversationTabView = memo(function ConversationTabView({
   // would swap its identity at both ends of every turn and re-render the whole
   // mounted transcript window for nothing. The ref is also the fresher answer
   // at click time.
+  const forkedTurnKeysRef = useRef(new Set<string>())
   const handleForkFromTurn = useCallback(
     async (turnId: TurnId | null) => {
       const connectionId = conn.connectionId
-      if (!connectionId || connStatusRef.current !== "connected") return
+      const historical = selectedAgent === "codex"
+      const forkConnectionReady =
+        connStatusRef.current === "connected" ||
+        (historical && connStatusRef.current === "prompting")
+      if (
+        !connectionId ||
+        !forkConnectionReady ||
+        (!historical && conn.isViewer) ||
+        conn.agentType !== selectedAgent ||
+        !conn.supportsFork ||
+        !hasPersistedConversation
+      )
+        return
       // An edited message is between its rewind and its send: a fork now
       // would move the connection off the session it was cut on (the backend
       // turns it away too, see `RewindHold`).
       if (editInFlightRef.current) return
       try {
-        const { forkedSessionId } = await acpFork(
+        const key = [
+          effectiveConversationId,
+          sessionIdRef.current,
+          turnId,
+        ].join(":")
+        if (
+          forkedTurnKeysRef.current.has(key) &&
+          !window.confirm(t("forkConfirmDescription"))
+        )
+          return
+        forkedTurnKeysRef.current.add(key)
+        const result = await acpFork(
           connectionId,
           dbConvIdRef.current,
           folderId,
-          turnId
+          null,
+          turnId,
+          historical
         )
+        if ("forkedConversationId" in result) {
+          openTab(
+            folderId,
+            result.forkedConversationId,
+            selectedAgent,
+            true,
+            result.forkedConversationTitle ?? undefined
+          )
+          void refreshConversations()
+          return
+        }
+        const { forkedSessionId } = result
         sessionIdRef.current = forkedSessionId
         setExternalId(effectiveConversationId, forkedSessionId)
         // The backend's two-row reshuffle: the current row now points at S2
@@ -2254,6 +2293,12 @@ export const ConversationTabView = memo(function ConversationTabView({
     },
     [
       conn.connectionId,
+      conn.agentType,
+      conn.isViewer,
+      conn.supportsFork,
+      selectedAgent,
+      hasPersistedConversation,
+      openTab,
       effectiveConversationId,
       folderId,
       refetchDetail,
@@ -3347,7 +3392,8 @@ export const ConversationTabView = memo(function ConversationTabView({
             onForkFromTurn={
               (connStatus === "connected" || connStatus === "prompting") &&
               hasPersistedConversation &&
-              conn.supportsFork
+              conn.supportsFork &&
+              (selectedAgent === "codex" || !conn.isViewer)
                 ? handleForkFromTurn
                 : undefined
             }

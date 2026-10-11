@@ -2506,7 +2506,12 @@ export function MessageListView({
                   onRoundOpenChange={handleRoundOpenChange}
                   foldEpoch={fold.epoch}
                   onForkFromTurn={reachable ? onForkFromTurn : undefined}
-                  forkDisabled={forkBusy}
+                  forkDisabled={
+                    (forkBusy && agentType !== "codex") ||
+                    (agentType === "codex" &&
+                      !item.sourceTurns?.[item.sourceTurns.length - 1]
+                        ?.source_turn_id)
+                  }
                   isThreadTail={item.isThreadTail}
                   previousUserGroup={item.previousUserGroup}
                   checkKey={item.key}
