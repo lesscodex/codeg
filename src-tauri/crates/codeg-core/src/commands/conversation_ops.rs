@@ -1162,6 +1162,7 @@ mod tests {
         input_preview: Option<&str>,
     ) -> MessageTurn {
         MessageTurn {
+            native_turn_id: None,
             send_id: None,
             extension_appended: Vec::new(),
             id: "t1".into(),
@@ -1384,6 +1385,7 @@ mod tests {
 
     fn tool_result_turn(tool_use_id: &str, output: &str) -> MessageTurn {
         MessageTurn {
+            native_turn_id: None,
             send_id: None,
             extension_appended: Vec::new(),
             id: "t2".into(),
@@ -1647,6 +1649,7 @@ mod tests {
         // snapshot path could carry a live broker write. Don't clobber it.
         let pre_existing = serde_json::json!({ "codeg.delegation": { "status": "running", "child_conversation_id": 999 } });
         let mut turns = vec![MessageTurn {
+            native_turn_id: None,
             send_id: None,
             extension_appended: Vec::new(),
             id: "t1".into(),

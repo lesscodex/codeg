@@ -1449,6 +1449,7 @@ mod tests {
         )
         .expect("a timestamp");
         MessageTurn {
+            native_turn_id: None,
             id: format!("turn-{index}"),
             role,
             blocks,

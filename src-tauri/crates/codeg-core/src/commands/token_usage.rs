@@ -1341,6 +1341,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: id.into(),
+            native_turn_id: None,
             role: TurnRole::Assistant,
             blocks: vec![],
             timestamp: ts(at),

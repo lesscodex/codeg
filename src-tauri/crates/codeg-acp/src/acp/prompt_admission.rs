@@ -2956,6 +2956,7 @@ mod tests {
 
     fn user_turn(text: &str, send_id: Option<&str>) -> MessageTurn {
         MessageTurn {
+            native_turn_id: None,
             id: "turn-1".into(),
             role: TurnRole::User,
             blocks: vec![ContentBlock::Text { text: text.into() }],

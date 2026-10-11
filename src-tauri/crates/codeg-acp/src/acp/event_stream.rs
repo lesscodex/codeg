@@ -1074,6 +1074,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: "bg-123456-0".into(),
+            native_turn_id: None,
             role: TurnRole::Assistant,
             blocks: vec![
                 ContentBlock::Text {

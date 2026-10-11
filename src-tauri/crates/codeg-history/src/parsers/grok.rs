@@ -833,6 +833,7 @@ fn parse_updates(path: &Path) -> ParsedUpdates {
                         send_id: None,
                         extension_appended: Vec::new(),
                         id: String::new(), // assigned in a final pass
+                        native_turn_id: None,
                         role: TurnRole::User,
                         blocks: block.into_iter().collect(),
                         timestamp: now,
@@ -1713,6 +1714,7 @@ fn ensure_assistant(
             send_id: None,
             extension_appended: Vec::new(),
             id: String::new(),
+            native_turn_id: None,
             role: TurnRole::Assistant,
             blocks: Vec::new(),
             timestamp: ts,

@@ -622,6 +622,7 @@ mod group_14 {
         crate::commands::acp::acp_describe_agent_options,
         crate::commands::acp::acp_cancel,
         crate::commands::acp::acp_fork,
+        crate::commands::acp::acp_fork_at_turn,
         crate::commands::acp::acp_stop_async_task,
         crate::commands::acp::acp_respond_permission,
         crate::commands::acp::acp_answer_question,

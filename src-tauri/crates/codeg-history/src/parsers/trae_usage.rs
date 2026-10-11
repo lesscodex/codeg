@@ -426,6 +426,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: start.to_string(),
+            native_turn_id: None,
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::Text {
                 text: "answer".to_string(),

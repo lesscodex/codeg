@@ -992,6 +992,7 @@ fn build_turns(
                         send_id: None,
                         extension_appended: Vec::new(),
                         id: String::new(),
+                        native_turn_id: None,
                         role: TurnRole::User,
                         blocks: user_blocks,
                         timestamp: ts,
@@ -1011,6 +1012,7 @@ fn build_turns(
                     send_id: None,
                     extension_appended: Vec::new(),
                     id: String::new(),
+                    native_turn_id: None,
                     role: TurnRole::Assistant,
                     blocks,
                     timestamp: ts,
@@ -1046,6 +1048,7 @@ fn build_turns(
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: String::new(),
+                native_turn_id: None,
                 role: TurnRole::User,
                 blocks: vec![ContentBlock::Text {
                     text: format!("! {command}"),
@@ -1071,6 +1074,7 @@ fn build_turns(
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: String::new(),
+                native_turn_id: None,
                 role: TurnRole::Assistant,
                 blocks: vec![
                     ContentBlock::ToolUse {

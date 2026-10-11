@@ -221,7 +221,7 @@ async fn fork_session_sibling_remembers_where_the_history_was_recorded() {
     )
     .await;
     let result = mgr
-        .fork_session(&db, "c-fork-origin", None, None, None)
+        .fork_session(&db, "c-fork-origin", None, None, None, None)
         .await
         .expect("fork_session should succeed");
     let _ = join.await;
@@ -287,7 +287,7 @@ async fn fork_session_adopts_a_sibling_the_lifecycle_subscriber_already_made() {
     let (mgr, join) =
         manager_with_fake_fork("c-raced", pre.id, "session-S2", "session-S1").await;
     let result = mgr
-        .fork_session(&db, "c-raced", None, None, None)
+        .fork_session(&db, "c-raced", None, None, None, None)
         .await
         .expect("fork must survive the lifecycle subscriber winning the race");
     let _ = join.await;
