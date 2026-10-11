@@ -1795,6 +1795,7 @@ export function buildStreamingTurnsFromLiveMessage(
   }
 
   const timestamp = new Date(liveMessage.startedAt).toISOString()
+  const nativeTurnId = liveMessage.nativeTurnId?.trim()
   const turns = groups
     .filter((group) => group.blocks.length > 0)
     .map((group, i) => ({
@@ -1806,6 +1807,7 @@ export function buildStreamingTurnsFromLiveMessage(
       role: group.role,
       blocks: group.blocks,
       timestamp: group.timestamp ?? timestamp,
+      ...(nativeTurnId ? { native_turn_id: nativeTurnId } : {}),
     }))
 
   return keepUnchangedStreamingTurns(`${conversationId}:${liveMessage.id}`, {
@@ -1873,7 +1875,13 @@ function sameBuiltValue(a: unknown, b: unknown): boolean {
 }
 
 function sameBuiltTurn(a: MessageTurn, b: MessageTurn): boolean {
-  if (a.role !== b.role || a.timestamp !== b.timestamp) return false
+  if (
+    a.role !== b.role ||
+    a.timestamp !== b.timestamp ||
+    a.native_turn_id !== b.native_turn_id
+  ) {
+    return false
+  }
   if (a.blocks.length !== b.blocks.length) return false
   for (let i = 0; i < a.blocks.length; i++) {
     if (!sameBuiltValue(a.blocks[i], b.blocks[i])) return false
@@ -1932,6 +1940,8 @@ export interface TurnMetadataPatch {
   duration_ms?: number | null
   model?: string | null
   completed_at?: string | null
+  /** Provider-native turn UUID recovered by the history parser. */
+  native_turn_id?: string | null
   /** The id the PARSER gave this turn (`turn-3`). A turn produced in this
    *  session is named `live-<conversationId>-<liveMessageId>` and the backend
    *  has never heard of that id, so anything asking the backend to act on "this
@@ -2198,7 +2208,7 @@ export function computeTurnMetadataPatches(params: {
   // line splits a round into; where the two sides hold different numbers of
   // runs, only the round's last run is named.
   const patches: TurnMetadataPatch[] = []
-  const names = new Map<number, string>()
+  const names = new Map<number, MessageTurn>()
   const userNames: { index: number; parsed: MessageTurn }[] = []
   if (pairing?.proven) {
     const localUsers = turnsOfRole(localTurns, "user")
@@ -2206,13 +2216,25 @@ export function computeTurnMetadataPatches(params: {
     const localRuns = replyRunsPerRound(localTurns)
     const parsedRuns = replyRunsPerRound(sessionTurns)
     const lastParsedRound = parsedRounds.length - 1
+    const tail = sessionTurns[sessionTurns.length - 1]
+    const hasReplyTail =
+      tail?.role === "assistant" ||
+      (isTurnErrorTurn(tail) &&
+        isTurnErrorTurn(localTurns[localTurns.length - 1]))
     localRounds.forEach((_, r) => {
       const p = pairing.parsedRoundOf[r]
       if (p < 0) return
       // Agents write a round's records before the next prompt, so a parsed
       // prompt after this round is what proves the round whole on disk.
       const closed = p < lastParsedRound
-      if (closed) {
+      const nativeTail =
+        !closed &&
+        hasReplyTail &&
+        params.parseOpensAtBatch &&
+        (pairing.byText[r] || (r === 0 && localRounds.length === 1)) &&
+        localRounds[r].length === parsedRounds[p].length &&
+        parsedRounds[p].every((turn) => turn.native_turn_id)
+      if (closed || nativeTail) {
         const ours = localRuns[r] ?? []
         const theirs = parsedRuns[p] ?? []
         const pairs: [number[], number[]][] =
@@ -2224,7 +2246,7 @@ export function computeTurnMetadataPatches(params: {
         for (const [localRun, parsedRun] of pairs) {
           const at = lastForkablePosition(localTurns, localRun)
           const to = lastForkablePosition(sessionTurns, parsedRun)
-          if (at !== null && to !== null) names.set(at, sessionTurns[to].id)
+          if (at !== null && to !== null) names.set(at, sessionTurns[to])
         }
       }
       // A user turn's agent id is what "edit and resend" cuts the agent's
@@ -2246,7 +2268,9 @@ export function computeTurnMetadataPatches(params: {
   localTurns.forEach((turn, index) => {
     if (turn.role !== "assistant") return
     const turnStats = stats.get(index)
-    const sourceTurnId = names.get(index)
+    const forkPoint = names.get(index)
+    const sourceTurnId = forkPoint?.id
+    const nativeTurnId = forkPoint?.native_turn_id
     // `source_turn_id` counts as something worth emitting on its own: a turn
     // the parser recorded with no stats at all (a plain codex reply carries no
     // per-turn usage) still needs its name, or "fork from here" on it stays
@@ -2256,6 +2280,7 @@ export function computeTurnMetadataPatches(params: {
       !turnStats?.duration_ms &&
       !turnStats?.model &&
       !turnStats?.completed_at &&
+      !nativeTurnId &&
       !sourceTurnId
     ) {
       return
@@ -2266,6 +2291,7 @@ export function computeTurnMetadataPatches(params: {
       duration_ms: turnStats?.duration_ms,
       model: turnStats?.model,
       completed_at: turnStats?.completed_at,
+      ...(nativeTurnId ? { native_turn_id: nativeTurnId } : {}),
       source_turn_id: sourceTurnId,
     })
   })
@@ -2280,6 +2306,14 @@ export function computeTurnMetadataPatches(params: {
   }
 
   return patches
+}
+
+function isTurnErrorTurn(turn: MessageTurn | undefined): boolean {
+  return (
+    turn?.role === "system" &&
+    turn.blocks.length > 0 &&
+    turn.blocks.every((block) => block.type === "turn_error")
+  )
 }
 
 /** Positions of `turns` with this role, in order. */
@@ -3977,6 +4011,7 @@ function reducer(
         const newDuration = turn.duration_ms ?? patch.duration_ms
         const newModel = turn.model ?? patch.model
         const newCompletedAt = turn.completed_at ?? patch.completed_at
+        const newNativeTurnId = turn.native_turn_id ?? patch.native_turn_id
         const newSourceTurnId = turn.source_turn_id ?? patch.source_turn_id
         const newAgentMessageId =
           turn.agent_message_id ?? patch.agent_message_id
@@ -3985,6 +4020,7 @@ function reducer(
           newDuration !== turn.duration_ms ||
           newModel !== turn.model ||
           newCompletedAt !== turn.completed_at ||
+          newNativeTurnId !== turn.native_turn_id ||
           newSourceTurnId !== turn.source_turn_id ||
           newAgentMessageId !== turn.agent_message_id
         ) {
@@ -3994,6 +4030,7 @@ function reducer(
             duration_ms: newDuration,
             model: newModel,
             completed_at: newCompletedAt,
+            native_turn_id: newNativeTurnId,
             source_turn_id: newSourceTurnId,
             agent_message_id: newAgentMessageId,
           }
@@ -4360,12 +4397,10 @@ const VIEWER_DETAIL_SYNC_LOAD_WAIT_CAP_MS = 30_000
 // its completion clock — can stay unreadable for several seconds; a longer
 // session makes the wait longer still). This used to be two attempts, 1.5s
 // then 3s: past 4.5s the reply's footer simply stayed empty (no model, no
-// tokens, no time) and every earlier reply of the session stayed unnameable —
-// `source_turn_id` is only placeable while the parse is 1:1 with what this
-// client streamed, so a parse that is still behind greys out their "fork from
-// here" as "not ready yet" for good. Both only recovered by reopening the
-// conversation, which re-renders straight from a fresh parse. So the poll now
-// backs off across ~30s and stops as soon as the transcript has caught up.
+// tokens, no time) and every earlier reply of the session stayed unnameable.
+// Fork identities now settle round by round, but they share this persistence
+// race and bounded retry schedule. The poll backs off across ~30s and stops as
+// soon as the transcript has caught up.
 const TURN_METADATA_SYNC_DELAYS_MS = [1500, 3000, 5000, 8000, 13000] as const
 
 // Active viewer-sync polls, keyed by conversationId, so a fresh nudge supersedes
@@ -5915,17 +5950,11 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
         if (cancelled) return
         const session = get().byConversationId.get(runtimeId)
         if (!session || session.localTurns.length === 0) return
-        // A prompt is in flight again — the user typed ahead inside our
-        // backoff, or the queue auto-flushed the moment the reply settled.
-        // Patching is unsafe mid-turn, but ABANDONING the schedule is worse:
-        // the reply that just finished may still be unflushed, and this poll
-        // is the only thing that would ever fill in its stats. Skip the
-        // roundtrip, keep the schedule. (A completion cancels this sync and
-        // starts a fresh one, so nothing double-runs.)
-        if (session.syncState === "awaiting_persist") {
-          scheduleNext(attempt)
-          return
-        }
+        // A newer prompt may already be in flight. Still read the transcript:
+        // its persisted user turn is the strongest boundary proving that the
+        // PREVIOUS reply is complete, and the matcher below patches only
+        // closed local rounds. The active reply lives outside `localTurns`, so
+        // no in-flight content can be overwritten here.
 
         // Windowed fetch anchored at the batch boundary: the response then
         // holds exactly this batch's turns (plus anything appended after),
@@ -5941,10 +5970,6 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
             if (cancelled) return
             const cur = get().byConversationId.get(runtimeId)
             if (!cur || cur.localTurns.length === 0) return
-            if (cur.syncState === "awaiting_persist") {
-              scheduleNext(attempt)
-              return
-            }
 
             const localAssistantIndices: number[] = []
             for (let i = 0; i < cur.localTurns.length; i++) {

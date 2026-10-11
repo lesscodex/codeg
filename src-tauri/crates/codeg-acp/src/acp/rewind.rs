@@ -227,6 +227,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: id.to_string(),
+            native_turn_id: None,
             role,
             blocks: vec![ContentBlock::Text {
                 text: text.to_string(),

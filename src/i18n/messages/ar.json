@@ -2487,6 +2487,7 @@
       "editMessageFailed": "تعذّر تعديل الرسالة: {error}",
       "editMessageQueued": "تعذّر تعديل الرسالة: أرسل الرسائل المنتظرة أو أزلها أولًا",
       "editMessageUnrecorded": "أُوقفت الرسالة المعدّلة قبل أن يسجّلها الوكيل. أُعيد نصها إلى مربع الإدخال.",
+      "forkConfirmDescription": "هل تريد إنشاء فرع محادثة جديد من هذه الرسالة؟",
       "exportConversation": "تصدير المحادثة",
       "exportImage": "صورة",
       "exportMarkdown": "Markdown",

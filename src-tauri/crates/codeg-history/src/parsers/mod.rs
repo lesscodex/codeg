@@ -1229,6 +1229,7 @@ pub fn truncated_reply_message(
 /// turns directly.
 pub fn turn_error_turn(id: String, line: crate::models::UnifiedMessage) -> MessageTurn {
     MessageTurn {
+        native_turn_id: None,
         send_id: None,
         extension_appended: Vec::new(),
         id,
@@ -2306,6 +2307,7 @@ mod route_sanitizer_tests {
             model: None,
             completed_at: None,
         agent_message_id: None,
+            native_turn_id: None,
         }
     }
 
@@ -2857,6 +2859,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: ts.to_string(),
+            native_turn_id: None,
             role: TurnRole::Assistant,
             blocks: Vec::new(),
             timestamp: at(ts),
@@ -2944,6 +2947,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: format!("t-{start_s}"),
+            native_turn_id: None,
             role,
             blocks: Vec::new(),
             timestamp: base + chrono::Duration::seconds(start_s),
@@ -3352,6 +3356,7 @@ mod tests {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: "turn-0".to_string(),
+                native_turn_id: None,
                 role: TurnRole::Assistant,
                 blocks: vec![],
                 timestamp,
@@ -3370,6 +3375,7 @@ mod tests {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: "turn-1".to_string(),
+                native_turn_id: None,
                 role: TurnRole::Assistant,
                 blocks: vec![],
                 timestamp,

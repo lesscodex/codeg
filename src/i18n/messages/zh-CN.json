@@ -2487,6 +2487,7 @@
       "editMessageFailed": "无法编辑这条消息：{error}",
       "editMessageQueued": "无法编辑这条消息：请先发送或移除排队中的消息",
       "editMessageUnrecorded": "编辑后的消息在智能体记录之前就被停止了，内容已放回输入框。",
+      "forkConfirmDescription": "要从这条消息创建新的会话分支吗？",
       "exportConversation": "导出会话",
       "exportImage": "图片",
       "exportMarkdown": "Markdown",

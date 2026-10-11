@@ -651,6 +651,89 @@ describe("computeTurnMetadataPatches", () => {
     ])
   })
 
+  it("backfills a native Codex turn id onto a local turn", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: [live("live")],
+      parsedTurns: [asst({ id: "turn-3", native_turn_id: "codex-turn-3" })],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+
+    expect(patches).toEqual([
+      {
+        index: 0,
+        duration_ms: undefined,
+        usage: undefined,
+        model: undefined,
+        completed_at: undefined,
+        native_turn_id: "codex-turn-3",
+        source_turn_id: "turn-3",
+      },
+    ])
+  })
+
+  it("names a failed native tail only while it is the last local round", () => {
+    const failed = [user("u"), live("reply"), system("failure")]
+    const patches = (localTurns: MessageTurn[]) =>
+      computeTurnMetadataPatches({
+        localTurns,
+        parsedTurns: [
+          user("u"),
+          asst({ id: "parsed", native_turn_id: "native" }),
+          system("failure"),
+        ],
+        persistedAssistantCount: 0,
+        parseOpensAtBatch: true,
+      })
+
+    expect(patches(failed)).toMatchObject([
+      { index: 1, native_turn_id: "native", source_turn_id: "parsed" },
+    ])
+    expect(patches([...failed, user("stopped")])).toEqual([])
+  })
+
+  it("leaves ambiguous native tail positions unnamed", () => {
+    const patches = computeTurnMetadataPatches({
+      localTurns: [live("live")],
+      parsedTurns: [
+        asst({ id: "p1", native_turn_id: "native-1" }),
+        asst({ id: "p2", native_turn_id: "native-2" }),
+      ],
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+
+    expect(patches).toEqual([])
+  })
+
+  it("keeps round stats aligned while naming a closed split reply", () => {
+    const localTurns = [user("u1"), live("a1"), user("u2"), live("a2")]
+    const parsedTurns = [
+      user("u1"),
+      asst({ id: "p1", duration_ms: 100 }),
+      asst({ id: "p2", native_turn_id: "native-1", duration_ms: 200 }),
+      user("u2"),
+    ]
+    const patches = computeTurnMetadataPatches({
+      localTurns,
+      parsedTurns,
+      persistedAssistantCount: 0,
+      parseOpensAtBatch: true,
+    })
+
+    expect(patches).toEqual([
+      {
+        index: 1,
+        duration_ms: 300,
+        usage: undefined,
+        model: undefined,
+        completed_at: undefined,
+        native_turn_id: "native-1",
+        source_turn_id: "p2",
+      },
+    ])
+  })
+
   it("clamps an over-count boundary instead of slicing past the parse", () => {
     // Defensive: if `detail` momentarily reports more assistant turns than the
     // fresh parse (e.g. a transient in-flight partial), the clamp keeps the

@@ -2487,6 +2487,7 @@
       "editMessageFailed": "Couldn't edit the message: {error}",
       "editMessageQueued": "Couldn't edit the message: send or remove the queued messages first",
       "editMessageUnrecorded": "The edited message was stopped before the agent recorded it. It's back in the input box.",
+      "forkConfirmDescription": "Create a new conversation branch from this message?",
       "exportConversation": "Export Conversation",
       "exportImage": "Image",
       "exportMarkdown": "Markdown",

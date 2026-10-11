@@ -4428,6 +4428,7 @@ pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id,
+                native_turn_id: None,
                 role: TurnRole::Assistant,
                 blocks,
                 timestamp,
@@ -4442,6 +4443,7 @@ pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
+                native_turn_id: None,
                 role: TurnRole::System,
                 blocks: msg.content.clone(),
                 timestamp: msg.timestamp,
@@ -4457,6 +4459,7 @@ pub fn group_into_turns(messages: Vec<UnifiedMessage>) -> Vec<MessageTurn> {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: format!("turn-{}", turns.len()),
+                native_turn_id: None,
                 role: TurnRole::User,
                 blocks: msg.content.clone(),
                 timestamp: msg.timestamp,
@@ -5804,6 +5807,7 @@ mod tests {
             model: None,
             completed_at: None,
             agent_message_id: Some(id.into()),
+            native_turn_id: None,
         };
         let compaction = |post: u64| MessageTurn {
             send_id: None,
@@ -5820,6 +5824,7 @@ mod tests {
             model: None,
             completed_at: None,
             agent_message_id: None,
+            native_turn_id: None,
         };
 
         // Nothing since the compaction: the boundary is the only honest number.
@@ -6878,6 +6883,7 @@ mod tests {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: "turn-0".to_string(),
+                native_turn_id: None,
                 role: TurnRole::Assistant,
                 blocks: vec![],
                 timestamp,
@@ -6896,6 +6902,7 @@ mod tests {
                 send_id: None,
                 extension_appended: Vec::new(),
                 id: "turn-1".to_string(),
+                native_turn_id: None,
                 role: TurnRole::Assistant,
                 blocks: vec![],
                 timestamp,

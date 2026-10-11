@@ -446,6 +446,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: "t".into(),
+            native_turn_id: None,
             role,
             blocks,
             timestamp: Utc::now(),

@@ -1227,9 +1227,15 @@ describe("syncTurnMetadata transcript-lag polling", () => {
   const BOUNDARY = 6
   /** Two live rounds: user, reply, user, reply (assistants at 1 and 3). */
   const liveTurns: MessageTurn[] = [
-    turn("live-77-a", "user", 6),
+    {
+      ...turn("live-77-a", "user", 6),
+      blocks: [{ type: "text", text: "turn-6" }],
+    },
     turn("live-77-b", "assistant", 7),
-    turn("live-77-c", "user", 8),
+    {
+      ...turn("live-77-c", "user", 8),
+      blocks: [{ type: "text", text: "turn-8" }],
+    },
     turn("live-77-d", "assistant", 9),
   ]
   const usage = {
@@ -1313,6 +1319,33 @@ describe("syncTurnMetadata transcript-lag polling", () => {
     expect(mockGet).toHaveBeenCalledTimes(1)
   })
 
+  it("does not keep polling solely for unmatched fork identities", async () => {
+    vi.useFakeTimers()
+    seedBatch()
+    mockGet.mockResolvedValue(
+      windowedDetail(BOUNDARY, {
+        turns: [
+          {
+            ...parsed[0],
+            blocks: [{ type: "text", text: "another prompt" }],
+          },
+          parsed[1],
+          turn("extra", "user", 7),
+          ...parsed.slice(2),
+        ],
+        turns_total: BOUNDARY + parsed.length + 1,
+      })
+    )
+    actions().syncTurnMetadata(CID)
+    await vi.advanceTimersByTimeAsync(40_000)
+
+    expect(mockGet).toHaveBeenCalledTimes(1)
+    expect(session()?.localTurns[3]?.usage?.input_tokens).toBe(10)
+    expect(session()?.localTurns[3]?.completed_at).toBe(ts(9))
+    expect(session()?.localTurns[1]?.source_turn_id).toBeUndefined()
+    expect(session()?.localTurns[3]?.source_turn_id).toBeUndefined()
+  })
+
   it("takes ONE more look when only the usage is outstanding", async () => {
     vi.useFakeTimers()
     // codex writes its `token_count` record as the line AFTER the agent
@@ -1370,17 +1403,28 @@ describe("syncTurnMetadata transcript-lag polling", () => {
     expect(session()?.localTurns[3]?.usage?.input_tokens).toBe(10)
   })
 
-  it("skips the roundtrip while a prompt is in flight, then resumes", async () => {
+  it("reconciles closed replies while a newer prompt is in flight", async () => {
     vi.useFakeTimers()
-    seedBatch({ syncState: "awaiting_persist" })
-    mockGet.mockResolvedValue(parseWindow(4))
+    seedBatch({
+      syncState: "awaiting_persist",
+      optimisticTurns: [
+        {
+          ...turn("live-77-e", "user", 10),
+          blocks: [{ type: "text", text: "turn-10" }],
+        },
+      ],
+    })
+    mockGet.mockResolvedValue(
+      windowedDetail(BOUNDARY, {
+        turns: [...parsed, turn("turn-10", "user", 10)],
+        turns_total: BOUNDARY + parsed.length + 1,
+      })
+    )
     actions().syncTurnMetadata(CID)
     await vi.advanceTimersByTimeAsync(1600)
-    expect(mockGet).not.toHaveBeenCalled()
-    actions().setSyncState(CID, "idle")
-    await vi.advanceTimersByTimeAsync(3100)
     expect(mockGet).toHaveBeenCalledTimes(1)
-    expect(session()?.localTurns[3]?.usage?.input_tokens).toBe(10)
+    expect(session()?.localTurns[1]?.source_turn_id).toBe("turn-7")
+    expect(session()?.localTurns[3]?.source_turn_id).toBe("turn-9")
   })
 
   it("stays on the schedule after a failed read", async () => {

@@ -2652,6 +2652,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: id.into(),
+            native_turn_id: None,
             role: TurnRole::User,
             blocks: vec![ContentBlock::Text { text: text.into() }],
             timestamp: ts,
@@ -2673,6 +2674,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: id.into(),
+            native_turn_id: None,
             role: TurnRole::Assistant,
             blocks: vec![ContentBlock::Text { text: text.into() }],
             timestamp: ts,
@@ -2963,6 +2965,7 @@ mod tests {
             send_id: None,
             extension_appended: Vec::new(),
             id: id.into(),
+            native_turn_id: None,
             role: TurnRole::User,
             blocks: vec![ContentBlock::Image {
                 data: data.into(),

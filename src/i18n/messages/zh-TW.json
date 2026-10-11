@@ -2487,6 +2487,7 @@
       "editMessageFailed": "無法編輯這則訊息：{error}",
       "editMessageQueued": "無法編輯這則訊息：請先傳送或移除排隊中的訊息",
       "editMessageUnrecorded": "編輯後的訊息在智能體記錄之前就被停止了，內容已放回輸入框。",
+      "forkConfirmDescription": "要從這則訊息建立新的會話分支嗎？",
       "exportConversation": "匯出對話",
       "exportImage": "圖片",
       "exportMarkdown": "Markdown",

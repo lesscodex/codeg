@@ -2487,6 +2487,7 @@
       "editMessageFailed": "No se pudo editar el mensaje: {error}",
       "editMessageQueued": "No se pudo editar el mensaje: primero envía o quita los mensajes en cola",
       "editMessageUnrecorded": "El mensaje editado se detuvo antes de que el agente lo registrara. Está de nuevo en el cuadro de entrada.",
+      "forkConfirmDescription": "¿Crear una nueva rama de conversación desde este mensaje?",
       "exportConversation": "Exportar conversación",
       "exportImage": "Imagen",
       "exportMarkdown": "Markdown",
