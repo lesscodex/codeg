@@ -82,6 +82,7 @@ import { FeedbackDialog } from "@/components/chat/feedback-dialog"
 import { AgentDiagnosticsDialog } from "@/components/settings/agent-diagnostics-dialog"
 import { useFeedbackEnabled } from "@/hooks/use-feedback-enabled"
 import { useSessionFeedback } from "@/hooks/use-session-feedback"
+import { useScheduledMessages } from "@/hooks/use-scheduled-messages"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
 import {
@@ -151,6 +152,9 @@ import {
   createConversation,
   openSettingsWindow,
   type PromptRewindTarget,
+  scheduleMessage,
+  rescheduleMessage,
+  cancelScheduledMessage,
 } from "@/lib/api"
 import type { TurnId } from "@/lib/agent-contract"
 import {
@@ -185,6 +189,7 @@ import {
   useOpenRequests,
 } from "@/components/chat/connection-blocking-prompts"
 import type { AgentRequest, RequestAnswer } from "@/lib/agent-contract"
+import { formatScheduleShort } from "@/lib/task-schedule"
 import { notify } from "@/lib/notify"
 import { subscribe } from "@/lib/platform"
 import {
@@ -238,7 +243,10 @@ import type { SessionFailureAction } from "@/lib/session-failures"
 import { userPromptHistory } from "@/lib/composer-history"
 import { contentBlocksFromUserMessage } from "@/lib/user-message-blocks"
 import { getAgentLabel } from "@/lib/custom-agents"
-import { getSavedModeId } from "@/lib/selector-prefs-storage"
+import {
+  configValuesFromOptions,
+  getSavedModeId,
+} from "@/lib/selector-prefs-storage"
 import {
   adoptLegacyNewConversationDraft,
   buildConversationDraftStorageKey,
@@ -315,6 +323,11 @@ interface ConversationTabViewProps {
    *  (one per split group, or every member of a tiled one) instead of all N.
    *  Only that first load waits: see the fetch gate in the view. */
   isVisible: boolean
+}
+
+interface BoundConversation {
+  conversationId: number
+  folderId: number
 }
 
 function buildOptimisticUserTurnFromDraft(
@@ -495,6 +508,7 @@ export const ConversationTabView = memo(function ConversationTabView({
   // Composer-namespace copy for the queue row's click-to-insert outcomes
   // (same keys the composer's own mid-turn send reports).
   const tCmp = useTranslations("Folder.chat.messageInput")
+  const tScheduled = useTranslations("Folder.chat.scheduledMessages")
   const tWelcome = useTranslations("Folder.chat.welcomeInputPanel")
   const sharedT = useTranslations("Folder.chat.shared")
   const tMessageList = useTranslations("Folder.chat.messageList")
@@ -928,6 +942,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     // (`useAgentFallback` moves it off one it can't).
     (hasPersistedConversation || selectedAgentUsable) &&
     !awaitingHistoricalSessionId &&
+    (!hasPersistedConversation || selectedAgent === "cline" || !!externalId) &&
     // Skip the doomed auto-connect for a not-installed agent ONLY in the draft
     // surfaces, where the agent settings explain it instead. A
     // persisted conversation keeps its existing connect-and-surface-the-error
@@ -1643,6 +1658,96 @@ export const ConversationTabView = memo(function ConversationTabView({
     }
   }, [effectiveConversationId, groupId, setPendingCleanup, tabId])
 
+  const createAndBindConversation = useCallback(
+    async (
+      draft: PromptDraft,
+      scheduledAt: number
+    ): Promise<BoundConversation | null> => {
+      const persistedId = dbConvIdRef.current
+      if (persistedId != null) {
+        return { conversationId: persistedId, folderId }
+      }
+      if (createConversationPendingRef.current) return null
+
+      createConversationPendingRef.current = true
+      const title = promptDraftTitleSeed(draft, sharedT("attachedResources"))
+      const chatSend = ownTab?.isChat === true
+      const chatExistingDir = ownTab?.workingDir
+
+      try {
+        const result = await scheduleMessage({
+          target: chatSend
+            ? {
+                kind: "chat",
+                agentType: selectedAgent,
+                agentInstance,
+                title,
+                existingDir: chatExistingDir,
+              }
+            : {
+                kind: "project",
+                folderId,
+                agentType: selectedAgent,
+                agentInstance,
+                title,
+              },
+          draft,
+          scheduledAt,
+          initialConnectionId: conn.connectionId,
+          selectorPreferences: {
+            modeId: selectedModeId,
+            pickedMode: selectedModeId,
+            configValues:
+              configValuesFromOptions(connectionConfigOptions) ?? {},
+          },
+        })
+        const { conversationId, folder: chatFolder } = result
+        const conversationFolderId = chatFolder?.id ?? folderId
+        dbConvIdRef.current = conversationId
+        setExternalId(effectiveConversationId, sessionIdRef.current ?? null)
+        setDbConversationId(effectiveConversationId, conversationId)
+        if (!mountedRef.current) {
+          setPendingCleanup(effectiveConversationId, true)
+          refreshConversations()
+          return null
+        }
+        if (chatFolder) upsertFolder(chatFolder)
+        setCreatedConversationId(conversationId)
+        bindConversationTab(
+          tabId,
+          conversationId,
+          selectedAgent,
+          title,
+          effectiveConversationId,
+          chatFolder?.id,
+          chatFolder?.path
+        )
+        refreshConversations()
+        return { conversationId, folderId: conversationFolderId }
+      } finally {
+        createConversationPendingRef.current = false
+      }
+    },
+    [
+      agentInstance,
+      bindConversationTab,
+      conn.connectionId,
+      connectionConfigOptions,
+      effectiveConversationId,
+      folderId,
+      ownTab,
+      refreshConversations,
+      selectedAgent,
+      selectedModeId,
+      setDbConversationId,
+      setExternalId,
+      setPendingCleanup,
+      sharedT,
+      tabId,
+      upsertFolder,
+    ]
+  )
+
   const handleSend = useCallback(
     (
       draft: PromptDraft,
@@ -2232,6 +2337,82 @@ export const ConversationTabView = memo(function ConversationTabView({
   useEffect(() => {
     handleSendRef.current = handleSend
   }, [handleSend])
+
+  const scheduledMessages = useScheduledMessages(dbConversationId)
+  const handleScheduleMessage = useCallback(
+    async (draft: PromptDraft, scheduledAt: number) => {
+      const conversationId = dbConvIdRef.current
+      if (conversationId == null && !canAutoConnect) {
+        notify({
+          level: "warning",
+          key: `enable-agent-first:${tabId}`,
+          title: tWelcome("enableAgentFirstPlaceholder"),
+        })
+        return false
+      }
+      if (conversationId == null && !connectionReady) return false
+      try {
+        if (conversationId == null) {
+          if (!(await createAndBindConversation(draft, scheduledAt)))
+            return false
+          if (ownTab && !ownTab.isPinned) pinTab(tabId)
+        } else {
+          await scheduleMessage({
+            target: { kind: "existing", conversationId },
+            draft,
+            scheduledAt,
+          })
+        }
+        toast.success(
+          tScheduled("scheduledFor", {
+            time: formatScheduleShort(new Date(scheduledAt).toISOString()),
+          })
+        )
+        return true
+      } catch (error) {
+        toast.error(tScheduled("saveFailed"), {
+          description: toErrorMessage(error),
+        })
+        return false
+      }
+    },
+    [
+      canAutoConnect,
+      connectionReady,
+      createAndBindConversation,
+      ownTab,
+      pinTab,
+      tScheduled,
+      tWelcome,
+      tabId,
+    ]
+  )
+  const handleScheduledReschedule = useCallback(
+    async (id: string, scheduledAt: number) => {
+      try {
+        await rescheduleMessage(id, scheduledAt)
+        return true
+      } catch (error) {
+        toast.error(tScheduled("saveFailed"), {
+          description: toErrorMessage(error),
+        })
+        return false
+      }
+    },
+    [tScheduled]
+  )
+  const handleScheduledRemove = useCallback(
+    async (id: string) => {
+      try {
+        await cancelScheduledMessage(id)
+      } catch (error) {
+        toast.error(tScheduled("saveFailed"), {
+          description: toErrorMessage(error),
+        })
+      }
+    },
+    [tScheduled]
+  )
 
   // "Fork from here": fork at a rendered assistant turn, sending nothing. The
   // ONLY fork entry point — the composer's fork-and-send was removed once this
@@ -3618,6 +3799,7 @@ export const ConversationTabView = memo(function ConversationTabView({
       onRespondRequest={handleRespondRequest}
       onFocus={connectForMessage}
       onSend={handleSend}
+      onSchedule={handleScheduleMessage}
       onCancel={handleCancel}
       admitting={admitting}
       modes={connectionModes}
@@ -3664,6 +3846,9 @@ export const ConversationTabView = memo(function ConversationTabView({
       isActive={isActive}
       showActiveFlow={showActiveFlow}
       queue={msgQueue}
+      scheduledMessages={scheduledMessages}
+      onScheduledReschedule={handleScheduledReschedule}
+      onScheduledRemove={handleScheduledRemove}
       onEnqueue={handleComposerEnqueue}
       onQueueReorder={mqReorder}
       onQueueEdit={handleQueueEdit}
@@ -3732,6 +3917,7 @@ export const ConversationTabView = memo(function ConversationTabView({
                 agentName={getAgentLabel(selectedAgent)}
                 onFocus={handleFocus}
                 onSend={handleSend}
+                onSchedule={handleScheduleMessage}
                 onCancel={handleCancel}
                 admitting={admitting}
                 modes={connectionModes}

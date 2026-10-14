@@ -359,15 +359,17 @@ describe("useConnectionLifecycle send-failure surfacing", () => {
   })
 
   it("does not toast on a successful send", async () => {
-    sendPrompt.mockResolvedValue(undefined)
+    sendPrompt.mockResolvedValue(true)
+    const onAdmitted = vi.fn()
 
     const { result } = renderLifecycle()
     await act(async () => {
-      result.current.handleSend(draft())
+      result.current.handleSend(draft(), null, { onAdmitted })
       await flush()
     })
 
     expect(sendPrompt).toHaveBeenCalledTimes(1)
+    expect(onAdmitted).toHaveBeenCalledTimes(1)
     expect(toastError).not.toHaveBeenCalled()
   })
   // E2Efix7 (E2E-R-mac O5): once a send went to the backend and until it

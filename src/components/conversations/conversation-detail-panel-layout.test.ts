@@ -446,21 +446,28 @@ describe("ConversationDetailPanel chat-mode send path", () => {
     expect(source).not.toContain("createChatPendingRef")
   })
 
-  it("creates the chat row inline in the shared new-tab path and sends via lifecycleSend", () => {
-    // Chat send is selected synchronously, then the SAME async block that
-    // handles normal new conversations creates the row and delivers inline.
-    expect(source).toContain("const chatSend = sendOwnTab?.isChat === true")
-    expect(source).toContain("createChatConversation(")
-
-    const sendStart = source.indexOf("const chatSend = sendOwnTab?.isChat")
-    const sendEnd = source.indexOf(
-      "createConversationPendingRef.current = false"
+  it("creates and binds the chat row before sending the first message inline", () => {
+    const start = source.indexOf("const chatSend = sendOwnTab?.isChat === true")
+    const end = source.indexOf(
+      "createConversationPendingRef.current = false",
+      start
     )
-    expect(sendStart).toBeGreaterThan(-1)
-    expect(sendEnd).toBeGreaterThan(sendStart)
-    const block = source.slice(sendStart, sendEnd)
-    // Inline delivery (the fix) — not an mqEnqueue that defers to the queue.
-    expect(block).toContain("lifecycleSend(draft, selectedModeIdArg, {")
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
+    const block = source.slice(start, end)
+    const create = block.indexOf("await createChatConversation(")
+    const bind = block.indexOf(
+      "setDbConversationId(effectiveConversationId, newConversationId)"
+    )
+    const project = block.indexOf("await createConversation(")
+    const send = block.indexOf(
+      "await lifecycleSend(draft, selectedModeIdArg, {"
+    )
+    expect(create).toBeGreaterThan(-1)
+    expect(bind).toBeGreaterThan(create)
+    expect(project).toBeGreaterThan(bind)
+    expect(send).toBeGreaterThan(project)
+    expect(block.slice(send)).toContain("conversationId: newConversationId")
     expect(block).not.toContain("mqEnqueue")
   })
 
@@ -489,6 +496,27 @@ describe("ConversationDetailPanel send-path hardening", () => {
     expect(end).toBeGreaterThan(start)
     return source.slice(start, end)
   }
+  it("exposes scheduling on both the shell and welcome composers", () => {
+    expect(source).toContain("onSchedule={handleScheduleMessage}")
+    expect(source).not.toContain(
+      "onSchedule={dbConversationId != null ? handleScheduleMessage : undefined}"
+    )
+    expect(source).toContain(
+      "await createAndBindConversation(draft, scheduledAt)"
+    )
+    expect(source).toContain('target: { kind: "existing", conversationId }')
+  })
+
+  it("passes the draft's current mode and config selections when scheduling its first message", () => {
+    const start = source.indexOf("await scheduleMessage({")
+    const end = source.indexOf("await createChatConversation(", start)
+    const request = source.slice(start, end)
+    expect(request).toContain("selectorPreferences: {")
+    expect(request).toContain("modeId: selectedModeId")
+    expect(request).toContain(
+      "configValuesFromOptions(connectionConfigOptions)"
+    )
+  })
 
   // Guards for the production-readiness fixes from the Codex review of the
   // chat-mode work. The behavioral cores (readiness predicate, duplicate-create

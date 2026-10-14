@@ -19,6 +19,7 @@ import { RemoteControlStrip } from "@/components/chat/remote-control-strip"
 import type { ClaudeApiRetryState } from "@/contexts/acp-connections-context"
 import type { QueuedMessage } from "@/hooks/use-message-queue"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
+import type { ScheduledMessage } from "@/lib/types"
 import { ChatInput } from "@/components/chat/chat-input"
 import { ChatWidthHandles } from "@/components/chat/chat-width-handles"
 import { CHAT_DOCK_PX, chatGutterStyle } from "@/lib/chat-content-width"
@@ -70,6 +71,10 @@ interface ConversationShellProps {
   onFocus: () => void
   /** Pass-through: see `MessageInput.onSend`. */
   onSend: (draft: PromptDraft, modeId?: string | null) => unknown
+  onSchedule?: (
+    draft: PromptDraft,
+    scheduledAt: number
+  ) => boolean | Promise<boolean>
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean
@@ -124,6 +129,12 @@ interface ConversationShellProps {
    *  active tab only). Threaded straight through to the composer. */
   showActiveFlow?: boolean
   queue?: QueuedMessage[]
+  scheduledMessages?: ScheduledMessage[]
+  onScheduledReschedule?: (
+    id: string,
+    scheduledAt: number
+  ) => boolean | Promise<boolean>
+  onScheduledRemove?: (id: string) => void
   /** Pass-through: see `MessageInput.onEnqueue` (the third argument carries
    *  the handle of a prompt the backend holds). */
   onEnqueue?: (
@@ -195,6 +206,7 @@ export function ConversationShell({
   onRespondRequest,
   onFocus,
   onSend,
+  onSchedule,
   onCancel,
   admitting = false,
   children,
@@ -226,6 +238,9 @@ export function ConversationShell({
   isActive,
   showActiveFlow,
   queue,
+  scheduledMessages,
+  onScheduledReschedule,
+  onScheduledRemove,
   onEnqueue,
   onQueueReorder,
   onQueueEdit,
@@ -363,6 +378,7 @@ export function ConversationShell({
               agentName={agentName}
               onFocus={onFocus}
               onSend={onSend}
+              onSchedule={onSchedule}
               onCancel={onCancel}
               admitting={admitting}
               modes={modes}
@@ -388,6 +404,9 @@ export function ConversationShell({
               isActive={isActive}
               showActiveFlow={showActiveFlow}
               queue={queue}
+              scheduledMessages={scheduledMessages}
+              onScheduledReschedule={onScheduledReschedule}
+              onScheduledRemove={onScheduledRemove}
               onEnqueue={onEnqueue}
               onQueueReorder={onQueueReorder}
               onQueueEdit={onQueueEdit}

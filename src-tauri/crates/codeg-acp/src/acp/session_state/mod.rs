@@ -305,6 +305,7 @@ pub struct SessionState {
     pub standard: crate::acp::connection::StandardSession,
     pub working_dir: Option<PathBuf>,
     pub owner_window_label: String,
+    pub require_exact_resume: bool,
     pub folder_id: Option<i32>,
 
     // 状态
@@ -1249,6 +1250,7 @@ impl SessionState {
             standard: Default::default(),
             working_dir,
             owner_window_label,
+            require_exact_resume: false,
             folder_id,
             status: ConnectionStatus::Connecting,
             live_message: None,

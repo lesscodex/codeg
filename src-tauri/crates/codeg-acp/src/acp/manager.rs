@@ -498,6 +498,9 @@ pub struct PromptSessionIdentity {
     /// persisted conversation row. `true` permits only `conversation_id == None`;
     /// a different already-bound conversation is always rejected.
     pub allow_unlinked: bool,
+    /// Scheduled sends guard the persisted binding as well as the live state.
+    /// An explicitly absent ID authorizes only the first bind of a new row.
+    pub expected_persisted_external_id: Option<Option<String>>,
 }
 
 /// Snapshot used by a caller that created a resumed connection. A connection
@@ -1565,6 +1568,37 @@ impl ConnectionManager {
             crate::acp::connection::SpawnSeed {
                 conversation_id,
                 folder_id,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[codeg_macros::boxed_async]
+    pub async fn spawn_for_scheduled_message(
+        &self,
+        instance: AgentInstanceId,
+        working_dir: String,
+        session_id: Option<String>,
+        launch: ResolvedLaunch,
+        emitter: EventEmitter,
+        preferred_mode_id: Option<String>,
+        preferred_config_values: BTreeMap<String, String>,
+    ) -> Result<SpawnOutcome, AcpError> {
+        self.spawn_agent_seeded(
+            crate::acp::ext_launch::LaunchPurpose::Session,
+            instance,
+            Some(working_dir),
+            session_id,
+            launch,
+            "scheduled-message".into(),
+            emitter,
+            preferred_mode_id,
+            preferred_config_values,
+            crate::acp::connection::SpawnSeed {
+                require_exact_resume: true,
+                unattended: true,
                 ..Default::default()
             },
         )
@@ -3359,17 +3393,30 @@ impl ConnectionManager {
             )
         };
 
+        let expected_persisted_external_id = expected_identity
+            .as_ref()
+            .and_then(|identity| identity.expected_persisted_external_id.clone());
         if let Some(expected) = expected_identity.as_ref() {
             if instance != expected.instance || conversation_id != Some(expected.conversation_id) {
                 return Err(AcpError::SessionIdentityMismatch);
             }
             let row = conversation::Entity::find_by_id(expected.conversation_id)
-                .one(&db.conn).await.map_err(|e| AcpError::protocol(e.to_string()))?
+                .one(&db.conn)
+                .await
+                .map_err(|e| AcpError::protocol(e.to_string()))?
                 .ok_or(AcpError::SessionIdentityMismatch)?;
-            if row.deleted_at.is_some() || Some(row.folder_id) != folder_id
-                || row.external_id.as_deref() != Some(expected.external_id.as_str())
+            if row.deleted_at.is_some()
+                || Some(row.folder_id) != folder_id
+                || row.external_id.as_deref()
+                    != expected_persisted_external_id
+                        .as_ref()
+                        .map_or(Some(expected.external_id.as_str()), |id| id.as_deref())
                 || row.agent_type != instance.kind().as_wire()
-                || crate::acp::delegation::instances::conversation_instance(instance.kind(), row.agent_instance.as_deref()) != instance {
+                || crate::acp::delegation::instances::conversation_instance(
+                    instance.kind(),
+                    row.agent_instance.as_deref(),
+                ) != instance
+            {
                 return Err(AcpError::SessionIdentityMismatch);
             }
             let state = state_arc.read().await;
@@ -3764,16 +3811,27 @@ impl ConnectionManager {
                         // nothing to do with the row's history.
                         // `bind_external_id` splits that history onto its own row
                         // instead of overwriting it.
-                        let continues =
-                            crate::acp::continued_session_ids(&task_conn_id, agent_type, &eid);
-                        match conversation_service::bind_external_id(
-                            &db_conn,
-                            linked_conversation_id,
-                            &eid,
-                            &continues,
-                        )
-                        .await
-                        {
+                        let guarded_binding = expected_persisted_external_id.is_some();
+                        let binding = match expected_persisted_external_id {
+                            Some(expected) => conversation_service::bind_scheduled_external_id(
+                                &db_conn,
+                                linked_conversation_id,
+                                &eid,
+                                expected,
+                            )
+                            .await,
+                            None => {
+                                let continues = crate::acp::continued_session_ids(&task_conn_id, agent_type, &eid);
+                                conversation_service::bind_external_id(
+                                    &db_conn,
+                                    linked_conversation_id,
+                                    &eid,
+                                    &continues,
+                                )
+                                .await
+                            }
+                        };
+                        match binding {
                             Ok(preserved) => preserved,
                             Err(e) => {
                                 // Refused, or a genuine DB failure. Either way
@@ -3803,7 +3861,12 @@ impl ConnectionManager {
                                         );
                                     }
                                 }
-                                return Err(AcpError::protocol(e.to_string()));
+                                return Err(match e {
+                                    DbError::Conflict(_) if guarded_binding => {
+                                        AcpError::SessionIdentityMismatch
+                                    }
+                                    other => AcpError::protocol(other.to_string()),
+                                });
                             }
                         }
                     } else {
@@ -13519,6 +13582,7 @@ mod tests {
                     working_dir: PathBuf::from("/tmp/strict-session"),
                     conversation_id: target.id,
                     allow_unlinked: false,
+                    expected_persisted_external_id: None,
                 },
             )
             .await

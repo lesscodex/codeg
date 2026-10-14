@@ -961,7 +961,7 @@ impl<'a> Host<'a> {
                 })?;
         }
         let mut opens_new = target == SessionTarget::New;
-        let may_be_empty = restarting.unwrap_or(never_prompted);
+        let may_be_empty = restarting.unwrap_or(never_prompted) && !self.state.read().await.require_exact_resume;
         let fresh = (may_be_empty && !opens_new).then(|| open.clone());
         // Something was said in it: an agent that has nothing of it says so.
         if !may_be_empty && !opens_new {

@@ -297,6 +297,38 @@ describe("sending while dictating", () => {
     expect(h.toast).not.toHaveBeenCalled()
   })
 
+  it("waits for dictation before scheduling the complete draft", async () => {
+    const user = userEvent.setup()
+    const onSchedule = vi.fn(() => true)
+    const onSend = vi.fn()
+    await open({ onSchedule, onSend })
+    const heard = hold()
+    expect(screen.queryByLabelText(MI.scheduleSend)).toBeNull()
+    type("fix")
+    await speak()
+    await user.click(screen.getByLabelText(MI.scheduleSend))
+    await user.click(screen.getByRole("menuitem", { name: MI.scheduleSend }))
+    await screen.findByText(words.bar.sendPending)
+    expect(screen.getByLabelText(MI.scheduleSend)).toBeDisabled()
+    expect(screen.getByTitle(MI.send)).toBeDisabled()
+    expect(screen.queryByRole("dialog")).toBeNull()
+
+    await heard()
+    const dialog = await screen.findByRole("dialog")
+    expect(dialog).toHaveTextContent("fix hello world")
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.Folder.chat.scheduledMessages.confirm,
+      })
+    )
+    expect(onSchedule).toHaveBeenCalledTimes(1)
+    expect(onSchedule).toHaveBeenCalledWith(
+      expect.objectContaining({ displayText: "fix hello world" }),
+      expect.any(Number)
+    )
+    expect(onSend).not.toHaveBeenCalled()
+  })
+
   it("sends what is typed with it on the send key", async () => {
     const onSend = vi.fn()
     await open({ onSend })

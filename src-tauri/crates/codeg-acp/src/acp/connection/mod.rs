@@ -496,6 +496,7 @@ pub struct SpawnSeed {
     /// headless run): it asks no trust question. Natively hosted connections
     /// only.
     pub unattended: bool,
+    pub require_exact_resume: bool,
     /// Opened for a conversation nobody has open to move into: there is no one
     /// yet to answer a trust question.
     pub moved_here: bool,
@@ -2340,7 +2341,7 @@ async fn run_connection(
                         // one the conversation was on already may start over
                         // here, where every reopening of it does.
                         let starts_over = !attempted_load || recovers_locally;
-                        if swapped_in && !(shell.goes_back() && starts_over) {
+                        if state.read().await.require_exact_resume || (swapped_in && !(shell.goes_back() && starts_over)) {
                             return Err(e);
                         }
                         if let Some(code) = forgotten_session.filter(|_| !recovers_locally) {

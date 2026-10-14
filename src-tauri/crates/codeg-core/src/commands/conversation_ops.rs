@@ -1220,9 +1220,8 @@ pub async fn create_conversation_core_from(
 /// default one) is written in the same insert as the row, before any client
 /// is told of it. A later connect or first prompt only checks it. An account
 /// of another agent is refused before anything is written.
-#[codeg_macros::boxed_async]
 pub async fn create_conversation_core_on(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     folder_id: i32,
     agent_type: AgentType,
     agent_instance: Option<&AgentInstanceId>,
@@ -1479,9 +1478,8 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 /// (or use `commands::conversations::create_chat_conversation_and_broadcast_core`)
 /// so peer clients have the hidden chat folder in `allFolders` before the
 /// conversation arrives.
-#[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     data_dir: &std::path::Path,
     agent_type: AgentType,
     agent_instance: Option<&AgentInstanceId>,
@@ -1525,7 +1523,7 @@ pub async fn create_chat_check_conversation_core(
 }
 
 async fn create_chat_conversation_inner(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     data_dir: &std::path::Path,
     agent_type: AgentType,
     agent_instance: Option<&AgentInstanceId>,
