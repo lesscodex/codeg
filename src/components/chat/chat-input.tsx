@@ -20,7 +20,9 @@ import {
   type ComposerInjectContent,
 } from "@/components/chat/message-input"
 import { MessageQueueDisplay } from "@/components/chat/message-queue-display"
+import { ScheduledMessageDisplay } from "@/components/chat/scheduled-message-display"
 import { cn } from "@/lib/utils"
+import type { ScheduledMessage } from "@/lib/types"
 
 interface ChatInputProps {
   status: ConnectionStatus | null
@@ -29,6 +31,10 @@ interface ChatInputProps {
   agentName?: string
   onFocus?: () => void
   onSend: (draft: PromptDraft, modeId?: string | null) => void
+  onSchedule?: (
+    draft: PromptDraft,
+    scheduledAt: number
+  ) => boolean | Promise<boolean>
   onCancel: () => void
   /** Pass-through: see `MessageInput.isAdmitting`. */
   admitting?: boolean
@@ -55,6 +61,12 @@ interface ChatInputProps {
    *  tab when tiled across multiple sessions; passed through to MessageInput. */
   showActiveFlow?: boolean
   queue?: QueuedMessage[]
+  scheduledMessages?: ScheduledMessage[]
+  onScheduledReschedule?: (
+    id: string,
+    scheduledAt: number
+  ) => boolean | Promise<boolean>
+  onScheduledRemove?: (id: string) => void
   /** Pass-through: see `MessageInput.onEnqueue` (the third argument carries
    *  the handle of a prompt the backend holds). */
   onEnqueue?: (
@@ -120,6 +132,7 @@ export const ChatInput = memo(function ChatInput({
   agentName,
   onFocus,
   onSend,
+  onSchedule,
   onCancel,
   admitting = false,
   modes,
@@ -140,6 +153,9 @@ export const ChatInput = memo(function ChatInput({
   isActive,
   showActiveFlow,
   queue,
+  scheduledMessages,
+  onScheduledReschedule,
+  onScheduledRemove,
   onEnqueue,
   onQueueReorder,
   onQueueEdit,
@@ -201,6 +217,16 @@ export const ChatInput = memo(function ChatInput({
         if (event.pointerType !== "mouse") event.stopPropagation()
       }}
     >
+      {scheduledMessages &&
+        scheduledMessages.length > 0 &&
+        onScheduledReschedule &&
+        onScheduledRemove && (
+          <ScheduledMessageDisplay
+            messages={scheduledMessages}
+            onReschedule={onScheduledReschedule}
+            onRemove={onScheduledRemove}
+          />
+        )}
       {queue &&
         queue.length > 0 &&
         onQueueReorder &&
@@ -218,6 +244,7 @@ export const ChatInput = memo(function ChatInput({
         )}
       <MessageInput
         onSend={onSend}
+        onSchedule={onSchedule}
         promptCapabilities={promptCapabilities}
         onFocus={onFocus}
         defaultPath={defaultPath}

@@ -129,6 +129,7 @@ pub mod version_control;
 #[cfg(feature = "tauri-runtime")]
 pub mod windows;
 pub use codeg_work::commands::work_task;
+pub mod scheduled_messages;
 pub mod workspace_file_search;
 pub mod workspace_state;
 #[cfg(feature = "tauri-runtime")]

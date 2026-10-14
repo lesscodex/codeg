@@ -125,6 +125,8 @@ export interface UseConnectionLifecycleReturn {
        * prompt: nothing changed, the caller gives the draft back and says why.
        */
       onPromptDenied?: (error: PromptDeniedError) => void
+      /** Called only after the backend accepts the prompt. */
+      onSent?: () => void
     }
   ) => Promise<void>
   /** `saveAsDefault`: the pick also becomes the new-conversation default —
@@ -584,6 +586,7 @@ export function useConnectionLifecycle({
         promptHandle?: PromptHandle | null
         onRerouted?: (held: HeldPrompt) => void
         onPromptDenied?: (error: PromptDeniedError) => void
+        onSent?: () => void
       }
     ) => {
       touchActivity(contextKey)
@@ -596,6 +599,7 @@ export function useConnectionLifecycle({
         dispatched = true
         setSendsInFlight((count) => count + 1)
       }
+      const onSent = opts?.onSent
       // Returned (handled: it never rejects) so a draft's first send can hold
       // its selector lock until the prompt was acknowledged or failed.
       return (async () => {
@@ -607,7 +611,13 @@ export function useConnectionLifecycle({
             // calls before CurrentModeUpdate arrives from the agent.
             modeIdRef.current = modeId
           }
-          if (!(await sendPrompt(draft.blocks, { ...opts, onDispatch }))) {
+          if (await sendPrompt(draft.blocks, { ...opts, onDispatch })) {
+            try {
+              onSent?.()
+            } catch (error) {
+              console.error("[ConnLifecycle] onSent:", error)
+            }
+          } else {
             opts?.onNotSent?.()
           }
         } finally {

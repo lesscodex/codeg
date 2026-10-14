@@ -777,6 +777,11 @@ mod group_17 {
 mod group_18 {
     command_group! {
         crate::commands::automation::automation_list,
+        crate::commands::scheduled_messages::schedule_message,
+        crate::commands::scheduled_messages::import_legacy_scheduled_message,
+        crate::commands::scheduled_messages::list_scheduled_messages,
+        crate::commands::scheduled_messages::reschedule_message,
+        crate::commands::scheduled_messages::cancel_scheduled_message,
         crate::commands::automation::automation_get,
         crate::commands::automation::automation_runs,
         crate::commands::automation::automation_create,

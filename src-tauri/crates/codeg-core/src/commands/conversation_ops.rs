@@ -717,7 +717,7 @@ pub async fn discard_refused_conversation(
 /// Core logic for creating a conversation with git branch detection.
 /// Shared by both the Tauri command and the web handler.
 pub async fn create_conversation_core(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
@@ -732,7 +732,7 @@ pub async fn create_conversation_core(
 /// afterwards (`source`, an extension's origin row): the event is projected
 /// asynchronously and may read the row before that write.
 pub async fn create_conversation_core_from(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     folder_id: i32,
     agent_type: AgentType,
     title: Option<String>,
@@ -935,9 +935,8 @@ pub fn create_chat_dir_core(data_dir: &std::path::Path) -> Result<String, AppCom
 /// minting a second one — keeping the connection's cwd put across the lazy
 /// create. `None` mints a fresh dir (the send-before-dir-ready fallback).
 /// `create_dir_all` is idempotent, so re-ensuring an existing dir is harmless.
-#[codeg_macros::boxed_async]
 pub async fn create_chat_conversation_core(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     data_dir: &std::path::Path,
     agent_type: AgentType,
     title: Option<String>,
@@ -969,7 +968,7 @@ pub async fn create_chat_check_conversation_core(
 }
 
 async fn create_chat_conversation_inner(
-    conn: &sea_orm::DatabaseConnection,
+    conn: &impl sea_orm::ConnectionTrait,
     data_dir: &std::path::Path,
     agent_type: AgentType,
     title: Option<String>,

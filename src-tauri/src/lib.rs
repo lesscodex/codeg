@@ -27,6 +27,7 @@ mod app_menu;
 pub mod app_state;
 pub use codeg_base::appimage_env;
 pub mod automation;
+pub mod scheduled_messages;
 pub mod backgrounds;
 /// Built-in browser. Only its wire types and its grant rules compile in server
 /// mode — see `browser/mod.rs` for why those two, and only those two.
@@ -1562,6 +1563,15 @@ mod tauri_app {
                         std::time::Duration::from_secs(crate::office_watch::SWEEP_INTERVAL_SECS),
                     ));
                 }
+
+                tauri::async_runtime::spawn(crate::scheduled_messages::run(
+                    crate::db::AppDatabase {
+                        conn: app.state::<crate::db::AppDatabase>().conn.clone(),
+                    },
+                    app.state::<ConnectionManager>().clone_ref(),
+                    crate::web::event_bridge::EventEmitter::from_app(app.handle()),
+                    effective_data_dir.clone(),
+                ));
 
                 // Automation engine: drives manual + scheduled fires, settles
                 // runs off the event bus, reconciles, and recovers on boot. One

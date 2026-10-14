@@ -30,6 +30,7 @@ import {
   emitAttachPageToSession,
   emitAttachSessionToSession,
 } from "@/lib/session-attachment-events"
+import { toDateTimeLocalValue } from "@/lib/task-schedule"
 import type { DbConversationSummary } from "@/lib/types"
 
 // MessageInput holds its RichComposer handle internally and does not forward a
@@ -289,6 +290,54 @@ describe("MessageInput (RichComposer integration)", () => {
     )
     expect(sendButton).not.toBeNull()
     expect(sendButton).toBeDisabled()
+  })
+
+  it("schedules the current draft from the send split button", async () => {
+    const user = userEvent.setup()
+    const onSchedule = vi.fn(() => true)
+    renderInput({ onSchedule })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const editor = composerHandle.current!.getEditor()!
+    act(() => editor.commands.setContent("send later"))
+
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.Folder.chat.messageInput.scheduleSend,
+      })
+    )
+    await user.click(
+      screen.getByRole("menuitem", {
+        name: enMessages.Folder.chat.messageInput.scheduleSend,
+      })
+    )
+    const scheduledAt = new Date()
+    scheduledAt.setMinutes(0, 0, 0)
+    scheduledAt.setHours(scheduledAt.getHours() + 1)
+    scheduledAt.setMinutes(30)
+    fireEvent.change(
+      screen.getByLabelText(
+        enMessages.Folder.chat.scheduledMessages.dialogTitle,
+        { selector: "input" }
+      ),
+      {
+        target: {
+          value: toDateTimeLocalValue(scheduledAt),
+        },
+      }
+    )
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.Folder.chat.scheduledMessages.confirm,
+      })
+    )
+
+    expect(onSchedule).toHaveBeenCalledWith(
+      expect.objectContaining({ displayText: "send later" }),
+      scheduledAt.getTime()
+    )
+    expect(editor.getText()).toBe("")
   })
 
   it("claims a mouse press on the input's empty chrome (P8d focus wiring)", async () => {
