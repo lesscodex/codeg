@@ -30,6 +30,7 @@ import {
   emitAttachPageToSession,
   emitAttachSessionToSession,
 } from "@/lib/session-attachment-events"
+import { toDateTimeLocalValue } from "@/lib/task-schedule"
 import type { DbConversationSummary } from "@/lib/types"
 import type { ComposerVoice } from "@/lib/voice/use-composer-voice"
 
@@ -308,6 +309,54 @@ describe("MessageInput (RichComposer integration)", () => {
     )
     expect(sendButton).not.toBeNull()
     expect(sendButton).toBeDisabled()
+  })
+
+  it("schedules the current draft from the send split button", async () => {
+    const user = userEvent.setup()
+    const onSchedule = vi.fn(() => true)
+    renderInput({ onSchedule })
+    await waitFor(() =>
+      expect(composerHandle.current?.getEditor()).toBeTruthy()
+    )
+    const editor = composerHandle.current!.getEditor()!
+    act(() => editor.commands.setContent("send later"))
+
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.Folder.chat.messageInput.scheduleSend,
+      })
+    )
+    await user.click(
+      screen.getByRole("menuitem", {
+        name: enMessages.Folder.chat.messageInput.scheduleSend,
+      })
+    )
+    const scheduledAt = new Date()
+    scheduledAt.setMinutes(0, 0, 0)
+    scheduledAt.setHours(scheduledAt.getHours() + 1)
+    scheduledAt.setMinutes(30)
+    fireEvent.change(
+      screen.getByLabelText(
+        enMessages.Folder.chat.scheduledMessages.dialogTitle,
+        { selector: "input" }
+      ),
+      {
+        target: {
+          value: toDateTimeLocalValue(scheduledAt),
+        },
+      }
+    )
+    await user.click(
+      screen.getByRole("button", {
+        name: enMessages.Folder.chat.scheduledMessages.confirm,
+      })
+    )
+
+    expect(onSchedule).toHaveBeenCalledWith(
+      expect.objectContaining({ displayText: "send later" }),
+      scheduledAt.getTime()
+    )
+    expect(editor.getText()).toBe("")
   })
 
   it("claims a mouse press on the input's empty chrome (P8d focus wiring)", async () => {
@@ -1115,6 +1164,44 @@ describe("MessageInput mid-turn send with no queue", () => {
       expect(screen.getByTitle(MI.send)).toBeEnabled()
       pressEnter(editor)
       expect(onSend).toHaveBeenCalledTimes(1)
+    } finally {
+      link.down = false
+    }
+  })
+
+  it("holds a scheduled draft across a link outage, even with the dialog open", async () => {
+    const user = userEvent.setup()
+    const onSchedule = vi.fn(() => true)
+    const busy = { onSchedule, isPrompting: true }
+    const { view } = await mountWithDraft({ onSchedule })
+    const confirm = () =>
+      screen.getByRole("button", {
+        name: enMessages.Folder.chat.scheduledMessages.confirm,
+      })
+    try {
+      link.down = true
+      view.rerender(tree({ onSchedule }))
+      expect(screen.getByTitle(MI.send)).toBeDisabled()
+      expect(screen.getByLabelText(MI.scheduleSend)).toBeDisabled()
+      view.rerender(tree(busy))
+      expect(screen.getByTitle(MI.cancel)).toBeDisabled()
+      expect(screen.getByTitle(MI.scheduleSend)).toBeDisabled()
+
+      link.down = false
+      view.rerender(tree(busy))
+      await user.click(screen.getByTitle(MI.scheduleSend))
+      link.down = true
+      view.rerender(tree(busy))
+      expect(confirm()).toBeDisabled()
+      await user.click(confirm())
+      expect(onSchedule).not.toHaveBeenCalled()
+      expect(composerHandle.current?.getText()).toBe("12")
+
+      link.down = false
+      view.rerender(tree(busy))
+      expect(confirm()).toBeEnabled()
+      await user.click(confirm())
+      expect(onSchedule).toHaveBeenCalledTimes(1)
     } finally {
       link.down = false
     }

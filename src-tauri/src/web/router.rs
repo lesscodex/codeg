@@ -2412,6 +2412,22 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         )
         // ─── Automations ───
         .route(
+            "/schedule_message",
+            post(handlers::scheduled_messages::schedule_message),
+        )
+        .route(
+            "/list_scheduled_messages",
+            post(handlers::scheduled_messages::list_scheduled_messages),
+        )
+        .route(
+            "/reschedule_message",
+            post(handlers::scheduled_messages::reschedule_message),
+        )
+        .route(
+            "/cancel_scheduled_message",
+            post(handlers::scheduled_messages::cancel_scheduled_message),
+        )
+        .route(
             "/automation_list",
             post(handlers::automation::automation_list),
         )

@@ -64,6 +64,7 @@ mod upload_jail;
 pub mod version_control;
 pub mod voice;
 pub mod web_server;
+pub mod scheduled_messages;
 pub mod work_task;
 pub mod workspace_files;
 pub mod workspace_state;

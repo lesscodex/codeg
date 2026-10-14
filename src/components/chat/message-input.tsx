@@ -14,6 +14,7 @@ import { isImeCompositionKey } from "@/lib/ime-composition"
 import { Button } from "@/components/ui/button"
 import {
   BookOpenText,
+  CalendarClock,
   Check,
   ChevronUp,
   ClipboardPaste,
@@ -190,6 +191,7 @@ import { useVoiceShortcut } from "@/lib/voice/shortcut"
 import { useComposerVoice } from "@/lib/voice/use-composer-voice"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabStore } from "@/stores/tab-store"
+import { ScheduledMessageDialog } from "@/components/chat/scheduled-message-dialog"
 
 /**
  * Payload pushed into the composer from outside (e.g. a quoted transcript
@@ -222,6 +224,10 @@ export type ComposerInjectContent =
 
 interface MessageInputProps {
   onSend: (draft: PromptDraft, modeId?: string | null) => void
+  onSchedule?: (
+    draft: PromptDraft,
+    scheduledAt: number
+  ) => boolean | Promise<boolean>
   placeholder?: string
   defaultPath?: string
   disabled?: boolean
@@ -517,6 +523,7 @@ function SelectorLoadingChip({ label }: { label: string }) {
 
 export function MessageInput({
   onSend,
+  onSchedule,
   placeholder,
   defaultPath,
   disabled = false,
@@ -2236,6 +2243,37 @@ export function MessageInput({
     if (canSend) sendAfterDictation(sendDraft)
   }, [canSend, sendAfterDictation, sendDraft])
 
+  const [scheduleDraft, setScheduleDraft] = useState<PromptDraft | null>(null)
+  const [scheduleOpen, setScheduleOpen] = useState(false)
+  const handleScheduleStart = useCallback(() => {
+    if (!onSchedule || !canSend || sendPending) return
+    sendAfterDictation(() => {
+      const now = currentComposerRef.current
+      if (now.hasUploadingImage) {
+        toast.error(tAttach("attachUploadInProgress"))
+        return
+      }
+      const draft = now.buildDraft()
+      if (!draft) return
+      setScheduleDraft(draft)
+      setScheduleOpen(true)
+    })
+  }, [canSend, onSchedule, sendAfterDictation, sendPending, tAttach])
+
+  const handleScheduleConfirm = useCallback(
+    async (scheduledAt: number) => {
+      if (!onSchedule || !scheduleDraft) return false
+      if (!(await onSchedule(scheduleDraft, scheduledAt))) return false
+      if (effectiveDraftStorageKey) {
+        clearMessageInputDraftV2(effectiveDraftStorageKey)
+      }
+      resetComposer()
+      setScheduleDraft(null)
+      return true
+    },
+    [effectiveDraftStorageKey, onSchedule, resetComposer, scheduleDraft]
+  )
+
   // Mid-turn send over the session's live-feedback channel: a native push
   // inserts into the running turn; a pull-tool session records a waiting note
   // the agent reads on its next check (the copy is keyed on `steerChannel` so
@@ -2623,21 +2661,45 @@ export function MessageInput({
                 )}
                 {t(steerChannel === "pull" ? "steerAsNote" : "steerIntoTurn")}
               </DropdownMenuItem>
+              {onSchedule && (
+                <DropdownMenuItem
+                  onSelect={handleScheduleStart}
+                  disabled={steering || linkDown || sendPending}
+                >
+                  <CalendarClock className="h-4 w-4" />
+                  {t("scheduleSend")}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         </div>
       </div>
     ) : (
-      <Button
-        onClick={onCancel}
-        disabled={linkDown}
-        variant="destructive"
-        size="icon"
-        className="h-8 w-8"
-        title={t("cancel")}
-      >
-        <Square className="size-4" />
-      </Button>
+      <div className="flex items-center gap-1">
+        <Button
+          onClick={onCancel}
+          disabled={linkDown}
+          variant="destructive"
+          size="icon"
+          className="h-8 w-8"
+          title={t("cancel")}
+        >
+          <Square className="size-4" />
+        </Button>
+        {onSchedule && hasSendableContent && (
+          <Button
+            onMouseDown={keepCaret}
+            onClick={handleScheduleStart}
+            disabled={linkDown || sendPending}
+            variant="outline"
+            size="icon"
+            className="h-8 w-8"
+            title={t("scheduleSend")}
+          >
+            <CalendarClock className="size-4" />
+          </Button>
+        )}
+      </div>
     )
   ) : isAdmitting && onCancel ? (
     // The prompt is on screen but its turn has not started: extension hooks
@@ -2655,17 +2717,40 @@ export function MessageInput({
       <Square className="size-4" />
     </Button>
   ) : voice.visible && !hasSendableContent ? null : (
-    <div className="flex items-center gap-1">
+    <div className="flex items-center">
       <Button
         onMouseDown={keepCaret}
         onClick={handleSend}
-        disabled={disabled || linkDown || !hasSendableContent || sendPending}
+        disabled={locked || linkDown || !hasSendableContent}
         size="icon"
-        className="h-8 w-8"
+        className={cn("h-8 w-8", onSchedule && "rounded-r-none")}
         title={t("send")}
       >
         <Send className="size-4" />
       </Button>
+      {onSchedule && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              disabled={locked || linkDown || !hasSendableContent}
+              size="icon"
+              className="h-8 w-5 rounded-l-none border-l border-primary-foreground/20"
+              aria-label={t("scheduleSend")}
+            >
+              <ChevronUp className="size-4" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" side="top">
+            <DropdownMenuItem
+              onSelect={handleScheduleStart}
+              disabled={locked || linkDown}
+            >
+              <CalendarClock className="h-4 w-4" />
+              {t("scheduleSend")}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
     </div>
   )
 
@@ -3192,6 +3277,16 @@ export function MessageInput({
           initialPath={defaultPath ?? undefined}
         />
       )}
+      <ScheduledMessageDialog
+        open={scheduleOpen}
+        disabled={linkDown}
+        onOpenChange={(open) => {
+          setScheduleOpen(open)
+          if (!open) setScheduleDraft(null)
+        }}
+        preview={scheduleDraft?.displayText}
+        onConfirm={handleScheduleConfirm}
+      />
     </div>
   )
 }
