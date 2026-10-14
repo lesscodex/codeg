@@ -177,30 +177,12 @@ function DialogContent({
   // A native browser surface would paint over this overlay, so it holds an
   // occlusion lease exactly while its DOM exists (this component stays mounted
   // with the dialog closed; only the primitive's content comes and goes).
-  const contentRef = React.useCallback(
-    (contentNode: HTMLDivElement | null) => {
-      const detach = setNode(contentNode)
-      const release = acquireNativeSurfaceOcclusionFor("dialog", true)
-      return () => {
-        release()
-        if (typeof detach === "function") detach()
-      }
-    },
-    [setNode]
-  )
-  // The scrollbar, once per content element — not from the ref above. Radix's
-  // `FocusScope` inside the content composes its ref anew on every render, so
-  // React detaches and re-attaches every ref of the content each time the
-  // dialog renders (an open dialog does, with whatever renders above it: the
-  // roster as an assistant works). Built there, the scrollbar was torn down
-  // and set up again on each render; every setup measures the box by
-  // scrolling it to its ends and back and re-focuses the focused field, so
-  // the pointer resting still got a fresh mouse move each time (in WebKit,
-  // hover replayed over and over) and a field being typed into lost its
-  // composition. `node` is state: a detach and re-attach in one commit
-  // leaves it as it was, so this runs again only for a new element — or for
-  // new classes, which may change whether and how the box scrolls (a string,
-  // the same from one render to the next).
+  React.useLayoutEffect(() => {
+    if (!node) return
+    return acquireNativeSurfaceOcclusionFor("dialog", true)
+  }, [node])
+  // Radix reattaches refs on updates. Reuse the scrollbar until the element
+  // or its scrolling classes change, preserving native input focus.
   React.useLayoutEffect(() => {
     if (!node) return
     return attachOverlayScrollbars(node) ?? undefined
@@ -211,7 +193,7 @@ function DialogContent({
       <div className="pointer-events-none fixed inset-0 z-50 grid place-items-center p-4">
         <DialogPrimitive.Content
           data-slot="dialog-content"
-          ref={contentRef}
+          ref={setNode}
           onPointerDownOutside={(event) => {
             onPointerDownOutside?.(event)
             guardOutsidePress(event)
