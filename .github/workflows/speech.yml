@@ -1,31 +1,19 @@
 name: Speech engine
 
 # Builds `codeg-speech`, the speech recognition program, with its C++ engine
-# for the six platforms, runs each once on a real recording, and leaves them
+# for each requested platform, runs each once on a real recording, and leaves them
 # as the artifacts `codeg-speech-<target>`. Publishes nothing and needs no
 # secret. release.yml calls it and puts the artifacts into what it ships.
 #
 # The engine changes rarely and takes long to build, so a result is cached
 # under a hash of all it is made from (`build-speech.mjs --cache-key`), and
 # only after its tests passed: a release that finds it there repeats neither.
-# A tag's run sees its own caches and the default branch's, nothing else,
-# which is why a push to main builds too.
 on:
   workflow_call:
+    inputs:
+      mod:
+        type: boolean
   workflow_dispatch:
-  push:
-    branches:
-      - main
-      - "ci/voice-**"
-    # What goes into the cache key.
-    paths:
-      - ".cargo/config.toml"
-      - ".github/workflows/speech.yml"
-      - "src-tauri/Cargo.lock"
-      - "src-tauri/apps/codeg-speech/**"
-      - "src-tauri/crates/codeg-protocol/Cargo.toml"
-      - "src-tauri/crates/codeg-protocol/src/speech.rs"
-      - "src-tauri/scripts/build-speech.mjs"
 
 permissions:
   contents: read
@@ -35,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       key: ${{ steps.key.outputs.key }}
+      platforms: ${{ steps.platforms.outputs.platforms }}
     steps:
       - uses: actions/checkout@v4
       - id: key
@@ -44,6 +33,24 @@ jobs:
           key="$(node src-tauri/scripts/build-speech.mjs --cache-key)"
           test -n "$key"
           echo "key=${key}" | tee -a "$GITHUB_OUTPUT"
+      - id: platforms
+        name: Select speech targets
+        env:
+          MOD: ${{ inputs.mod }}
+        run: |
+          node <<'JS' >> "$GITHUB_OUTPUT"
+          const platforms = [
+            { name: "Linux x64", runner: "ubuntu-22.04", target: "x86_64-unknown-linux-gnu" },
+            { name: "Windows x64", runner: "windows-2022", target: "x86_64-pc-windows-msvc" },
+          ]
+          if (process.env.MOD !== "true") platforms.push(
+            { name: "macOS x64", runner: "macos-latest", target: "x86_64-apple-darwin" },
+            { name: "macOS arm64", runner: "macos-latest", target: "aarch64-apple-darwin" },
+            { name: "Linux arm64", runner: "ubuntu-22.04-arm", target: "aarch64-unknown-linux-gnu" },
+            { name: "Windows arm64", runner: "windows-11-arm", target: "aarch64-pc-windows-msvc" },
+          )
+          console.log("platforms=" + JSON.stringify(platforms))
+          JS
 
   build:
     needs: key
@@ -51,25 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: "macOS x64"
-            runner: "macos-latest"
-            target: "x86_64-apple-darwin"
-          - name: "macOS arm64"
-            runner: "macos-latest"
-            target: "aarch64-apple-darwin"
-          - name: "Linux x64"
-            runner: "ubuntu-22.04"
-            target: "x86_64-unknown-linux-gnu"
-          - name: "Linux arm64"
-            runner: "ubuntu-22.04-arm"
-            target: "aarch64-unknown-linux-gnu"
-          - name: "Windows x64"
-            runner: "windows-2022"
-            target: "x86_64-pc-windows-msvc"
-          - name: "Windows arm64"
-            runner: "windows-11-arm"
-            target: "aarch64-pc-windows-msvc"
+        include: ${{ fromJSON(needs.key.outputs.platforms) }}
     runs-on: ${{ matrix.runner }}
     env:
       # Two small models for the test, at fixed revisions (the same files
