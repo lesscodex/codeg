@@ -2,7 +2,12 @@ import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import * as readline from 'node:readline'
 import { StringDecoder } from 'node:string_decoder'
 import crossSpawn from 'cross-spawn'
+import { existsSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import type { McpServer } from '@agentclientprotocol/sdk'
 import { getPiCommand, shouldUseShellForPiCommand } from './command.js'
+import { createMcpBridge, MCP_CONFIG_ENV, McpBridgeError } from '../mcp/mcp-bridge.js'
 
 export class PiRpcSpawnError extends Error {
   /** Underlying spawn error code, e.g. ENOENT, EACCES */
@@ -13,6 +18,17 @@ export class PiRpcSpawnError extends Error {
     this.name = 'PiRpcSpawnError'
     this.code = opts?.code
     ;(this as any).cause = opts?.cause
+  }
+}
+
+export class PiRpcMcpError extends Error {
+  readonly code: 'invalid' | 'unsupported'
+
+  constructor(error: McpBridgeError) {
+    super(error.message)
+    this.name = 'PiRpcMcpError'
+    this.code = error.code
+    ;(this as any).cause = error
   }
 }
 
@@ -129,6 +145,22 @@ type SpawnParams = {
   piCommand?: string
   /** If set, pi will persist the session to this exact file (via `--session <path>`). */
   sessionPath?: string
+  /** ACP-supplied MCP servers, scoped to this pi subprocess. */
+  mcpServers?: McpServer[]
+}
+
+function findMcpExtension(): string {
+  const moduleDir = dirname(fileURLToPath(import.meta.url))
+  const candidates = [
+    join(moduleDir, 'pi-mcp-extension.js'),
+    join(moduleDir, '../mcp/pi-mcp-extension.js'),
+    join(moduleDir, '../mcp/pi-mcp-extension.ts')
+  ]
+  const extension = candidates.find(candidate => existsSync(candidate))
+  if (!extension) {
+    throw new Error('pi-acp MCP bridge extension is missing from the adapter build')
+  }
+  return extension
 }
 
 export class PiRpcProcess {
@@ -142,9 +174,11 @@ export class PiRpcProcess {
   private readonly stderrTail: string[] = []
   private terminalError: Error | null = null
   private exitHandlers: Array<(error: Error) => void> = []
+  private readonly cleanupMcpBridge: () => void
 
-  private constructor(child: ChildProcessWithoutNullStreams) {
+  private constructor(child: ChildProcessWithoutNullStreams, cleanupMcpBridge: () => void = () => {}) {
     this.child = child
+    this.cleanupMcpBridge = cleanupMcpBridge
 
     // pi reports extension load failures and other diagnostics on stderr. Tag each line with
     // pi's pid so output from concurrent sessions stays apart in the host's log.
@@ -253,20 +287,48 @@ export class PiRpcProcess {
     // On Windows, npm commonly creates pi.cmd / pi.bat launcher scripts.
     const cmd = getPiCommand(params.piCommand)
 
+    let mcpBridge: ReturnType<typeof createMcpBridge> = null
+    try {
+      mcpBridge = createMcpBridge(params.mcpServers ?? [], params.cwd)
+    } catch (error) {
+      if (error instanceof McpBridgeError) throw new PiRpcMcpError(error)
+      throw error
+    }
+
     // Speed/robustness for ACP:
     // - themes are irrelevant in rpc mode and can be noisy/slow to load.
     // Keep extensions + prompt templates enabled because ACP users may rely on them
     // (e.g. MCP extensions, prompt templates for workflows).
     const args = ['--mode', 'rpc', '--no-themes']
     if (params.sessionPath) args.push('--session', params.sessionPath)
+    if (mcpBridge) {
+      try {
+        args.push('--extension', findMcpExtension())
+      } catch (error) {
+        mcpBridge.cleanup()
+        throw error
+      }
+    }
+
+    const childEnv: NodeJS.ProcessEnv = { ...process.env }
+    delete childEnv[MCP_CONFIG_ENV]
+    if (mcpBridge) childEnv[MCP_CONFIG_ENV] = mcpBridge.configPath
 
     // Windows cmd launchers need shell escaping; direct executables use native argv.
     const start = shouldUseShellForPiCommand(cmd) ? crossSpawn : spawn
-    const child = start(cmd, args, {
-      cwd: params.cwd,
-      stdio: 'pipe',
-      env: process.env
-    }) as ChildProcessWithoutNullStreams
+    let child: ChildProcessWithoutNullStreams
+    try {
+      child = start(cmd, args, {
+        cwd: params.cwd,
+        stdio: 'pipe',
+        env: childEnv
+      }) as ChildProcessWithoutNullStreams
+      child.once('exit', () => mcpBridge?.cleanup())
+      child.once('error', () => mcpBridge?.cleanup())
+    } catch (error) {
+      mcpBridge?.cleanup()
+      throw error
+    }
 
     // Ensure spawn failures (e.g. ENOENT when pi isn't installed) are surfaced as a
     // deterministic error instead of later EPIPE/internal-error noise.
@@ -289,6 +351,7 @@ export class PiRpcProcess {
         child.once('error', onError)
       })
     } catch (e: any) {
+      mcpBridge?.cleanup()
       const code = typeof e?.code === 'string' ? e.code : undefined
       if (code === 'ENOENT') {
         throw new PiRpcSpawnError(
@@ -304,7 +367,7 @@ export class PiRpcProcess {
       throw new PiRpcSpawnError(`Could not start pi (command: ${cmd}).`, { code, cause: e })
     }
 
-    const proc = new PiRpcProcess(child)
+    const proc = new PiRpcProcess(child, mcpBridge?.cleanup)
 
     // Best-effort handshake.
     // Important: pi may emit a get_state response pointing at a sessionFile in a directory
@@ -351,6 +414,7 @@ export class PiRpcProcess {
   private finish(error: Error): void {
     if (this.terminalError) return
     this.terminalError = error
+    this.cleanupMcpBridge()
     for (const pending of this.pending.values()) pending.reject(error)
     this.pending.clear()
     for (const handler of this.exitHandlers) handler(error)
