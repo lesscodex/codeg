@@ -4,8 +4,8 @@
 //! The agent hands it in with codeg-mcp's `submit_result`, a tool whose input
 //! schema is the run's schema: each result is checked here, and one that does
 //! not match is refused with what to fix, so the agent can try again — up to
-//! [`MAX_REFUSED`] times. An agent codeg-mcp cannot reach (Pi, Cline,
-//! OpenClaw) is asked to reply with the JSON instead, and so is every agent
+//! [`MAX_REFUSED`] times. An agent codeg-mcp cannot reach (Cline, OpenClaw) is
+//! asked to reply with the JSON instead, and so is every agent
 //! read that way when it ends its turn without a result: the whole reply, or
 //! its one ```json block.
 //!

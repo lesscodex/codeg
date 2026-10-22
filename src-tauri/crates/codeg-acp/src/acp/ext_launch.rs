@@ -441,8 +441,8 @@ pub(crate) fn with_extension_env<'a>(
 /// (Extension entries are stdio launchers, which every agent takes.)
 ///
 /// Called only inside the gates codeg-mcp's injection passes — MCP offered at
-/// all (not one-shot, `supports_mcp`) and delivered over the wire (not Pi or
-/// Cline) — so the same agents keep receiving none. Synchronous: everything
+/// all (not one-shot, `supports_mcp`) and delivered over the wire (not Cline) —
+/// so the same agents keep receiving none. Synchronous: everything
 /// that needed waiting was prepared by [`open_session`]. Leaves `servers`
 /// alone while no bridge is installed. Name collisions: see the module
 /// documentation.
@@ -1491,9 +1491,9 @@ mod tests {
     fn ext_launch_mcp_merged_only_inside_the_wire_gates() {
         // The handshake calls `merge_mcp_servers` only inside `offer_mcp`
         // (not one-shot, `supports_mcp`) and `agent_delivers_wire_mcp` (not
-        // Pi, Cline): the same gates codeg-mcp's injection passes.
+        // Cline): the same gates codeg-mcp's injection passes.
         use crate::acp::connection::{agent_delivers_wire_mcp, agent_takes_codeg_mcp};
-        assert!(!agent_delivers_wire_mcp(AgentType::Pi));
+        assert!(agent_delivers_wire_mcp(AgentType::Pi));
         assert!(!agent_delivers_wire_mcp(AgentType::Cline));
         assert!(!agent_takes_codeg_mcp(AgentType::OpenClaw));
         assert!(agent_takes_codeg_mcp(AgentType::ClaudeCode));

@@ -14,6 +14,7 @@ pub mod claude_model_picker;
 pub mod codex_backend;
 pub mod codex_catalog_commit;
 pub mod codex_catalog_refresh;
+pub mod pi_backend;
 pub mod codex_catalog_source;
 pub use codeg_history::acp::codex_context;
 pub mod codex_endpoint_catalog;
