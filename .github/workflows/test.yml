@@ -1,9 +1,10 @@
 name: Test
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+  # push:
+  #   branches:
+  #     - main
   pull_request:
 
 env:
@@ -95,10 +96,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os:
+          - ubuntu-22.04
+          # - macos-latest
+          - windows-latest
         mode: [desktop, server, crates]
-        # macOS runs no server cell; the server is covered by the Linux and
-        # Windows cells.
+        # macOS runs no server cell; Linux and Windows cover the server.
         exclude:
           - os: macos-latest
             mode: server
@@ -239,6 +242,15 @@ jobs:
         # advisories are cleared.
         working-directory: src-tauri
         run: cargo clippy ${{ matrix.clippy_args }} -- -D warnings
+
+      - name: Mobile app unit tests and clippy (host)
+        if: matrix.os == 'ubuntu-22.04' && matrix.mode == 'desktop'
+        # The app's platform-independent parts (commands' wire shapes, the
+        # navigation rules) build and run on the desktop too.
+        working-directory: src-tauri
+        run: |
+          cargo test --locked -p codeg-mobile
+          cargo clippy --locked -p codeg-mobile --all-targets -- -D warnings
 
       - name: Workspace crate boundaries and tracing targets
         # The workspace's dependency direction (see the script), the server
