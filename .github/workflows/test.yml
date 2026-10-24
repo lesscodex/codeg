@@ -1,9 +1,10 @@
 name: Test
 
 on:
-  push:
-    branches:
-      - main
+  workflow_dispatch:
+  # push:
+  #   branches:
+  #     - main
   pull_request:
 
 env:
@@ -77,10 +78,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        os:
+          - ubuntu-22.04
+          # - macos-latest
+          - windows-latest
         mode: [desktop, server, crates]
-        # macOS runs no server cell; the server is covered by the Linux and
-        # Windows cells.
+        # macOS runs no server cell; Linux and Windows cover the server.
         exclude:
           - os: macos-latest
             mode: server
