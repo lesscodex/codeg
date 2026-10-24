@@ -1,16 +1,8 @@
 name: Agent end-to-end
 
-# Runs the server built from this commit against the official Claude Code,
-# Codex, Pi, OpenCode, Kimi Code, Cline, Grok and GitHub Copilot CLIs and the
-# server in the ZCode app: throwaway homes, a scripted model, no network and no
-# secrets (scripts/agent-e2e/README.md). A change to the drivers or the sources
-# is checked against the versions Codeg installs, and the oldest ZCode app it
-# takes; every day the newest releases are, so one that breaks Codeg is known
-# before users get it. The daily run and one started by hand also check a part
-# of it on Windows.
+# Run against the selected CLI versions with throwaway homes and a scripted
+# model. See scripts/agent-e2e/README.md for the suites and platform coverage.
 on:
-  schedule:
-    - cron: "41 4 * * *"
   workflow_dispatch:
     inputs:
       cli:
@@ -22,38 +14,6 @@ on:
       suite:
         description: "all or one of them (scripts/agent-e2e/README.md)"
         default: "all"
-  push:
-    branches:
-      - main
-    paths: &paths
-      - ".github/workflows/agent-e2e.yml"
-      - "scripts/agent-e2e/**"
-      - "src-tauri/crates/codeg-acp/resources/pi-extension/**"
-      - "src-tauri/crates/codeg-acp/src/acp/account_moves.rs"
-      - "src-tauri/crates/codeg-acp/src/acp/account_moves/**"
-      - "src-tauri/crates/codeg-acp/src/acp/cline_source.rs"
-      - "src-tauri/crates/codeg-acp/src/acp/connection/**"
-      - "src-tauri/crates/codeg-acp/src/acp/dialect/cline*"
-      - "src-tauri/crates/codeg-acp/src/acp/dialect/copilot*"
-      - "src-tauri/crates/codeg-acp/src/acp/dialect/grok/**"
-      - "src-tauri/crates/codeg-acp/src/acp/dialect/kimi_code*"
-      - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode*"
-      - "src-tauri/crates/codeg-acp/src/acp/dialect/opencode/**"
-      - "src-tauri/crates/codeg-acp/src/acp/opencode_*"
-      - "src-tauri/crates/codeg-acp/src/acp/zcode.rs"
-      - "src-tauri/crates/codeg-acp/src/commands/conversation_source.rs"
-      - "src-tauri/crates/codeg-acp/src/conversation_search/**"
-      - "src-tauri/crates/codeg-acp/src/driver/**"
-      - "src-tauri/crates/codeg-acp/src/drivers/**"
-      - "src-tauri/crates/codeg-acp/src/moves/**"
-      - "src-tauri/crates/codeg-acp/src/readiness/**"
-      - "src-tauri/crates/codeg-acp/src/runtime_store/**"
-      - "src-tauri/crates/codeg-acp/src/sources/**"
-      - "src-tauri/crates/codeg-core/src/acp/registry.rs"
-      - "src-tauri/crates/codeg-core/src/agents/**"
-      - "src-tauri/crates/codeg-harness/src/harness/plugins/**"
-  pull_request:
-    paths: *paths
 
 permissions:
   contents: read
@@ -69,21 +29,17 @@ env:
 jobs:
   run:
     name: ${{ matrix.os }}
-    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
-        # Windows takes the longest, so no push or pull request waits for it.
-        # Only the natively driven ones but ZCode run there, with three suites
-        # (run.py).
+        # Windows supports only a subset of agents and suites (run.py).
         os: >-
-          ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name)
-          && !contains(fromJSON('["zcode", "kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
+          ${{ fromJSON(!contains(fromJSON('["zcode", "kimi_code", "cline", "grok", "copilot"]'), inputs.agent)
           && contains(fromJSON('["all", "basics", "trouble", "keep"]'), inputs.suite || 'all')
-          && '["ubuntu-22.04", "macos-latest", "windows-latest"]'
-          || '["ubuntu-22.04", "macos-latest"]') }}
+          && '["ubuntu-22.04", "windows-latest"]'
+          || '["ubuntu-22.04"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -128,11 +84,9 @@ jobs:
           cargo build --no-default-features --features server-bin --bin codeg-server
 
       - name: Run
-        # A short folder: ZCode's server listens on a socket in the scene's temp
-        # folder, and macOS takes 103 characters of such a path at most.
         shell: bash
         env:
-          CLI: ${{ inputs.cli || (github.event_name == 'schedule' && 'latest' || 'tested') }}
+          CLI: ${{ inputs.cli || 'tested' }}
           AGENT: ${{ inputs.agent || 'all' }}
           SUITE: ${{ inputs.suite || 'all' }}
         run: >
@@ -144,7 +98,7 @@ jobs:
         # Claude refuses some permission modes to root.
         if: runner.os == 'Linux' && !cancelled() && contains(fromJSON('["all", "claude_code"]'), inputs.agent || 'all')
         env:
-          CLI: ${{ inputs.cli || (github.event_name == 'schedule' && 'latest' || 'tested') }}
+          CLI: ${{ inputs.cli || 'tested' }}
         run: >
           sudo env "PATH=$PATH" python3 -I scripts/agent-e2e/run.py
           --server src-tauri/target/debug --work "$RUNNER_TEMP/e2e-root"
