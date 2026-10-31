@@ -122,7 +122,23 @@ COPY public/ ./public/
 COPY next.config.ts tsconfig.json tsconfig.build.json postcss.config.mjs components.json ./
 RUN pnpm build
 
-# Stage 2: Build Rust server binary + codeg-mcp companion + codeg-cli
+# Stage 2: Build the pinned codex-acp adapter with the repository staging command
+FROM node:24-bookworm-slim AS codex-acp
+WORKDIR /app
+COPY src-tauri/scripts/acp-adapter-versions.mjs \
+     src-tauri/scripts/stage-codex-acp.mjs \
+     src-tauri/scripts/
+COPY src-tauri/crates/codeg-core/src/acp/registry.rs src-tauri/crates/codeg-core/src/acp/registry.rs
+COPY src-tauri/vendor/codex-acp/package.json \
+     src-tauri/vendor/codex-acp/package-lock.json \
+     src-tauri/vendor/codex-acp/build.mjs \
+     src-tauri/vendor/codex-acp/tsconfig.json \
+     src-tauri/vendor/codex-acp/
+COPY src-tauri/vendor/codex-acp/src/ src-tauri/vendor/codex-acp/src/
+RUN node src-tauri/scripts/stage-codex-acp.mjs \
+    --source-gitlink=5fbe80073efe60529c52f34beb31d431e534e717
+
+# Stage 3: Build Rust server binary + codeg-mcp companion + codeg-cli
 FROM rust:slim-bookworm AS backend
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/src-tauri
@@ -174,6 +190,7 @@ COPY --from=backend /app/src-tauri/target/release/codeg-mcp /usr/local/bin/codeg
 COPY --from=backend /app/src-tauri/target/release/codeg-cli /usr/local/bin/codeg-cli
 # The server looks for the speech engine in `codeg-speech/` beside itself.
 COPY --from=speech /out/codeg-speech /usr/local/bin/codeg-speech
+COPY --from=codex-acp /app/src-tauri/build/staging/codex-acp /opt/codeg/codex-acp
 COPY --from=frontend /app/out /app/web
 
 ENV CODEG_STATIC_DIR=/app/web

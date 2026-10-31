@@ -334,12 +334,9 @@ const MODEL_MESSAGES_TEXT_FIELDS: &[&str] = &[
 /// the same overrides, and a mistyped one would fail that rebuild and leave
 /// codex 0.170 pointed at a catalog it rejects.
 ///
-/// 0.177 adds `persistent_turn_budget`, the instructions of the `persistent`
-/// effort, checked for the same reason: 0.172.0 loads any value there, and
-/// 0.177.4 refuses a table that is not one and a number in its `instructions`
-/// or `deadline_template` (probed). Its `budget_seconds` /
-/// `refresh_interval_seconds` are numbers, which pass through like the other
-/// nested non-text members.
+/// 0.177.3 adds `persistent_turn_budget`, a nullable object with two required
+/// strings, a required `u32` duration and an optional `u32` refresh interval.
+/// A malformed override rejects the whole catalog, so it is checked here too.
 fn model_messages_override_is_safe(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -348,12 +345,34 @@ fn model_messages_override_is_safe(value: &Value) -> bool {
                 members
                     .get(*field)
                     .is_none_or(|text| text.is_null() || text.is_string())
-            }) && MODEL_MESSAGES_NESTED_TEXT_FIELDS
-                .iter()
-                .all(|(path, leaves)| nested_text_is_safe(value, path, leaves))
+            }) && persistent_turn_budget_is_safe(value)
+                && MODEL_MESSAGES_NESTED_TEXT_FIELDS
+                    .iter()
+                    .all(|(path, leaves)| nested_text_is_safe(value, path, leaves))
         }
         _ => false,
     }
+}
+
+fn persistent_turn_budget_is_safe(messages: &Value) -> bool {
+    let Some(value) = messages.get("persistent_turn_budget") else {
+        return true;
+    };
+    let Value::Object(budget) = value else {
+        return value.is_null();
+    };
+    let required_string = |key: &str| budget.get(key).is_some_and(Value::is_string);
+    let u32_value = |value: &Value| {
+        value
+            .as_u64()
+            .is_some_and(|number| u32::try_from(number).is_ok())
+    };
+    required_string("instructions")
+        && required_string("deadline_template")
+        && budget.get("budget_seconds").is_some_and(u32_value)
+        && budget
+            .get("refresh_interval_seconds")
+            .is_none_or(|value| value.is_null() || u32_value(value))
 }
 
 /// The `model_messages` tables codex 0.170 and 0.177 added (or added text to),
@@ -382,10 +401,6 @@ const MODEL_MESSAGES_NESTED_TEXT_FIELDS: &[(&[&str], &[&str])] = &[
             "exec_tools_update_hint",
             "exec_tools_removed_definitions_header",
         ],
-    ),
-    (
-        &["persistent_turn_budget"],
-        &["instructions", "deadline_template"],
     ),
 ];
 
@@ -1625,6 +1640,66 @@ mod tests {
             &serde_json::json!({ "persistent_turn_budget": null }),
             None
         ));
+    }
+
+    #[test]
+    fn expand_checks_the_persistent_turn_budget_codex_0_177_3_added() {
+        let bad = [
+            serde_json::json!({ "persistent_turn_budget": "unbounded" }),
+            serde_json::json!({ "persistent_turn_budget": {} }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": 42,
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400
+                }
+            }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": -1
+                }
+            }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400,
+                    "refresh_interval_seconds": 1.5
+                }
+            }),
+        ];
+        let good = [
+            serde_json::json!({ "persistent_turn_budget": null }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400
+                }
+            }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400,
+                    "refresh_interval_seconds": 3_600
+                }
+            }),
+        ];
+        for value in bad {
+            assert!(
+                !sanitized_override("model_messages", &value, None),
+                "{value} must be dropped"
+            );
+        }
+        for value in good {
+            assert!(
+                sanitized_override("model_messages", &value, None),
+                "{value} must be kept"
+            );
+        }
     }
 
     #[test]

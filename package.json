@@ -23,6 +23,7 @@
     "relay:shell:types": "tsc -p relay-shell/tsconfig.json",
     "ext:types": "node scripts/ext/gen-extension-types.mjs",
     "tauri:prepare-sidecars": "node src-tauri/scripts/prepare-sidecars.mjs",
+    "tauri:stage-codex-acp": "node src-tauri/scripts/stage-codex-acp.mjs",
     "tauri:before-dev": "pnpm tauri:prepare-sidecars && pnpm dev",
     "tauri:before-build": "pnpm build && pnpm tauri:prepare-sidecars",
     "mobile:ios:dev": "cd src-tauri/apps/codeg-mobile && tauri ios dev",
