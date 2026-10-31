@@ -217,7 +217,7 @@ async fn an_upgrade_rebuilds_a_custom_catalog_against_the_new_officials() {
         .unwrap();
     assert!(matches!(report.outcome, RefreshOutcome::Published(_)));
     let slugs = env.catalog_slugs();
-    assert_eq!(slugs[..3], ["gw/x", "gpt-6.2-sol", "gpt-6.2-astra"]);
+    assert_eq!(slugs[..3], ["gw/x", "gpt-6.3-astra", "gpt-6.2-sol"]);
     assert!(slugs.iter().any(|s| s == "gpt-test-unshipped"));
     assert_eq!(env.read(catalog::SOURCE_REL).unwrap(), CUSTOMS);
     assert_eq!(env.read(CONFIG_REL).unwrap(), config);

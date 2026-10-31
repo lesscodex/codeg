@@ -189,6 +189,11 @@ fn enum_spec_for(key: &str) -> Option<EnumSpec> {
 /// which no bundled model sets and the editor does not offer. Re-probed
 /// against the 0.172.0 binary: the snapshot loads whole, and `"yes"` in a
 /// boolean or an optional boolean still takes the catalog down.
+///
+/// 0.177.3 adds GPT-6.3 Astra (15 slugs) and no top-level `ModelInfo` field.
+/// Its `persistent` reasoning effort is data from `supported_reasoning_levels`,
+/// not a closed enum here. `model_messages.persistent_turn_budget` is new and
+/// strict; see [`persistent_turn_budget_is_safe`].
 const BOOL_FIELDS: &[&str] = &[
     "use_responses_lite",
     "supported_in_api",
@@ -317,6 +322,10 @@ const MODEL_MESSAGES_TEXT_FIELDS: &[&str] = &[
 /// under 0.166, which loaded it whatever they held, is rebuilt for 0.170 from
 /// the same overrides, and a mistyped one would fail that rebuild and leave
 /// codex 0.170 pointed at a catalog it rejects.
+///
+/// 0.177.3 adds `persistent_turn_budget`, a nullable object with two required
+/// strings, a required `u32` duration and an optional `u32` refresh interval.
+/// A malformed override rejects the whole catalog, so it is checked here too.
 fn model_messages_override_is_safe(value: &Value) -> bool {
     match value {
         Value::Null => true,
@@ -325,12 +334,34 @@ fn model_messages_override_is_safe(value: &Value) -> bool {
                 members
                     .get(*field)
                     .is_none_or(|text| text.is_null() || text.is_string())
-            }) && MODEL_MESSAGES_NESTED_TEXT_FIELDS
+            }) && persistent_turn_budget_is_safe(value)
+                && MODEL_MESSAGES_NESTED_TEXT_FIELDS
                 .iter()
                 .all(|(path, leaves)| nested_text_is_safe(value, path, leaves))
         }
         _ => false,
     }
+}
+
+fn persistent_turn_budget_is_safe(messages: &Value) -> bool {
+    let Some(value) = messages.get("persistent_turn_budget") else {
+        return true;
+    };
+    let Value::Object(budget) = value else {
+        return value.is_null();
+    };
+    let required_string = |key: &str| budget.get(key).is_some_and(Value::is_string);
+    let u32_value = |value: &Value| {
+        value
+            .as_u64()
+            .is_some_and(|number| u32::try_from(number).is_ok())
+    };
+    required_string("instructions")
+        && required_string("deadline_template")
+        && budget.get("budget_seconds").is_some_and(u32_value)
+        && budget
+            .get("refresh_interval_seconds")
+            .is_none_or(|value| value.is_null() || u32_value(value))
 }
 
 /// The `model_messages` tables codex 0.170 added (or added text to), each
@@ -950,15 +981,16 @@ mod tests {
         let models = snap();
         assert_eq!(
             models.len(),
-            14,
-            "snapshot should carry the catalog codex 0.172.0 ships (0.170.0's)"
+            15,
+            "snapshot should carry the catalog codex 0.177.3 ships"
         );
         // 0.158.0 deleted gpt-5.4 outright (it had shipped hidden, as a
         // retirement stub) rather than hiding it any further.
         assert!(models.iter().all(|m| slug_of(m) != Some("gpt-5.4")));
         assert!(models.iter().any(|m| slug_of(m) == Some("gpt-6-astra")));
         // 0.156.1 adds GPT-6 Sol and Luna, 0.159.1 GPT-6.1 Sol, 0.165.0
-        // GPT-6.1 Terra, 0.170.0 GPT-6.2 Sol and Astra; all listed.
+        // GPT-6.1 Terra, 0.170.0 GPT-6.2 Sol and Astra, and 0.177.3
+        // GPT-6.3 Astra; all listed.
         for added in [
             "gpt-6-sol",
             "gpt-6-luna",
@@ -966,6 +998,7 @@ mod tests {
             "gpt-6.1-terra",
             "gpt-6.2-sol",
             "gpt-6.2-astra",
+            "gpt-6.3-astra",
         ] {
             let m = models
                 .iter()
@@ -1013,11 +1046,10 @@ mod tests {
                 "codex dropped {gone} — regenerate the snapshot"
             );
         }
-        // 0.170.0 makes GPT-6.2 Sol codex's default (priority 1; GPT-6.1 Sol
-        // had it from 0.159.1), and the loader hands the catalog out in that
-        // order.
-        assert_eq!(fallback_base_slug(&models).as_deref(), Some("gpt-6.2-sol"));
-        assert_eq!(slug_of(&models[0]), Some("gpt-6.2-sol"));
+        // 0.177.3 makes GPT-6.3 Astra codex's default (priority 1), and the
+        // loader hands the catalog out in that order.
+        assert_eq!(fallback_base_slug(&models).as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(slug_of(&models[0]), Some("gpt-6.3-astra"));
     }
 
     /// The snapshot file is `codex debug models --bundled` verbatim, so it is in
@@ -1032,43 +1064,43 @@ mod tests {
             .as_array()
             .expect("models array")
             .clone();
-        // The precondition this test exists for: in the 0.170.0 file GPT-6
-        // Astra (priority 5) is listed ahead of GPT-6.1 Sol (4), and that ahead
-        // of GPT-6.1 Terra (3).
+        // The precondition this test exists for: in the 0.177.3 file GPT-6
+        // Astra (priority 6) is listed ahead of GPT-6.1 Sol (5), and that ahead
+        // of GPT-6.1 Terra (4).
         let at = |i: usize| (slug_of(&raw[i]), priority_of(&raw[i]));
-        assert_eq!(at(2), (Some("gpt-6-astra"), 5));
-        assert_eq!(at(3), (Some("gpt-6.1-sol"), 4));
-        assert_eq!(at(4), (Some("gpt-6.1-terra"), 3));
+        assert_eq!(at(3), (Some("gpt-6-astra"), 6));
+        assert_eq!(at(4), (Some("gpt-6.1-sol"), 5));
+        assert_eq!(at(5), (Some("gpt-6.1-terra"), 4));
 
         // The loader sorts.
         let loaded: Vec<i64> = snap().iter().map(priority_of).collect();
         assert!(loaded.windows(2).all(|w| w[0] <= w[1]), "{loaded:?}");
 
         // Handed the raw file order, expansion still lists the officials in
-        // codex's order: 6.2 Sol, 6.2 Astra, 6.1 Terra, 6.1 Sol, 6 Astra, ….
+        // codex's order: 6.3 Astra, 6.2 Sol, 6.2 Astra, 6.1 Terra, 6.1 Sol, ….
         let removal = excluding(&["gpt-5.5"]);
         let cat = expand_to_catalog(&removal, &raw);
         let out = slugs(&cat);
         assert_eq!(
             out[..5],
             [
+                "gpt-6.3-astra",
                 "gpt-6.2-sol",
                 "gpt-6.2-astra",
                 "gpt-6.1-terra",
-                "gpt-6.1-sol",
-                "gpt-6-astra"
+                "gpt-6.1-sol"
             ]
         );
-        // …and renumbering keeps it that way, so codex marks 6.2 Sol default.
+        // …and renumbering keeps it that way, so codex marks 6.3 Astra default.
         let min = cat["models"]
             .as_array()
             .unwrap()
             .iter()
             .min_by_key(|m| priority_of(m))
             .unwrap();
-        assert_eq!(slug_of(min), Some("gpt-6.2-sol"));
+        assert_eq!(slug_of(min), Some("gpt-6.3-astra"));
         // The root `model` codeg writes for that config agrees.
-        assert_eq!(default_slug(&removal, &raw).as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(default_slug(&removal, &raw).as_deref(), Some("gpt-6.3-astra"));
 
         // A custom still leads, ahead of every official.
         let with_custom = CodexModelConfig {
@@ -1082,7 +1114,7 @@ mod tests {
             ..Default::default()
         };
         let out = slugs(&expand_to_catalog(&with_custom, &raw));
-        assert_eq!(out[..3], ["gw/x", "gpt-6.2-sol", "gpt-6.2-astra"]);
+        assert_eq!(out[..3], ["gw/x", "gpt-6.3-astra", "gpt-6.2-sol"]);
     }
 
     #[test]
@@ -1100,8 +1132,8 @@ mod tests {
             catalog: None,
         };
         let cat = expand_to_catalog(&config, &snap());
-        // All 14 officials auto-included + 1 custom = 15.
-        assert_eq!(slugs(&cat).len(), 15);
+        // All 15 officials auto-included + 1 custom = 16.
+        assert_eq!(slugs(&cat).len(), 16);
         // Custom is first (top of picker) and forced list + api.
         let c = find(&cat, "gw/opus").expect("custom present");
         assert_eq!(c.get("visibility").unwrap(), "list");
@@ -1561,6 +1593,66 @@ mod tests {
     }
 
     #[test]
+    fn expand_checks_the_persistent_turn_budget_codex_0_177_3_added() {
+        let bad = [
+            serde_json::json!({ "persistent_turn_budget": "unbounded" }),
+            serde_json::json!({ "persistent_turn_budget": {} }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": 42,
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400
+                }
+            }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": -1
+                }
+            }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400,
+                    "refresh_interval_seconds": 1.5
+                }
+            }),
+        ];
+        let good = [
+            serde_json::json!({ "persistent_turn_budget": null }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400
+                }
+            }),
+            serde_json::json!({
+                "persistent_turn_budget": {
+                    "instructions": "Keep working.",
+                    "deadline_template": "Until {{ deadline }}",
+                    "budget_seconds": 86_400,
+                    "refresh_interval_seconds": 3_600
+                }
+            }),
+        ];
+        for value in bad {
+            assert!(
+                !sanitized_override("model_messages", &value, None),
+                "{value} must be dropped"
+            );
+        }
+        for value in good {
+            assert!(
+                sanitized_override("model_messages", &value, None),
+                "{value} must be kept"
+            );
+        }
+    }
+
+    #[test]
     fn default_slug_prefers_explicit_then_custom_then_official() {
         let s = snap();
         let cfg = CodexModelConfig {
@@ -1583,9 +1675,9 @@ mod tests {
         };
         assert_eq!(default_slug(&cfg2, &s).as_deref(), Some("mine"));
         // No custom, no default → codex's own first listable official (not
-        // hidden): GPT-6.2 Sol since 0.170.0.
+        // hidden): GPT-6.3 Astra since 0.177.3.
         let cfg3 = CodexModelConfig::default();
-        assert_eq!(default_slug(&cfg3, &s).as_deref(), Some("gpt-6.2-sol"));
+        assert_eq!(default_slug(&cfg3, &s).as_deref(), Some("gpt-6.3-astra"));
     }
 
     #[test]

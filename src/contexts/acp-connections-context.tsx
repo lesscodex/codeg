@@ -6941,7 +6941,9 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // JSON-RPC -32002 — plus "session_unavailable" and
           // "session_archived", both matched on the wire message, and
           // "session_busy", read from codex-acp's typed error reason or
-          // matched on Kimi Code's session-lock message). Fall back
+          // matched on Kimi Code's session-lock message). Provider refusal
+          // codes use their precise adapter explanation unless the existing
+          // mismatch guidance applies. Fall back
           // to the raw agent message so an unknown future code still surfaces
           // something intelligible rather than getting swallowed.
           const nc = storeRef.current.connections.get(contextKey)

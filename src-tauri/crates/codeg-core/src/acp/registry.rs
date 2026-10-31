@@ -503,7 +503,7 @@ pub const PI_MIN_RUNTIME_VERSION: &str = "0.81.0";
 /// for when the installed copy's own package.json cannot be read. A runtime
 /// resolved to this value is marked unconfirmed (`codex_runtime`), so it never
 /// counts as the version a catalog was checked against. Move it with the pin.
-pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.172.0";
+pub const CODEX_NESTED_VERSION_FALLBACK: &str = "0.177.3";
 
 /// The npm package the built-in Claude Code entry runs — and the name the
 /// adapter reports as `agentInfo.name` at `initialize`, which is its
@@ -4477,7 +4477,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // stays None), `agentFileChangeReport` / native subagent sessions
             // are still not adopted, and there is still no `engines.node`, so
             // the 20.0.0 floor is retained. `@openai/codex` moves ^0.152 →
-            // ^0.153.3 (one minor plus patches).
+            // ^0.153.4 (one minor plus patches).
             //
             // 1.11.0 is a SMALL bump — the whole bundle diff is +148/-63 lines,
             // and the literal-set delta is six strings in (`recommendedValue`,
@@ -5560,8 +5560,7 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // Retry.
             //
             // 2.7.0 keeps `@openai/codex` at ^0.166.0 (a fresh install resolves
-            // the same 0.166.0 binary, so the offline catalog snapshot and
-            // `CODEX_NESTED_VERSION_FALLBACK` stand) and moves the inline
+            // the same 0.166.0 binary) and moves the inline
             // `@agentclientprotocol/sdk` ~2.4.0 → ~2.6.0 (schema 1.31.0).
             // `engines` is still absent, and the 20.3.0 floor stands: live on
             // 20.3.0 a session runs a plain and a shell turn, and turns a hook
@@ -5922,9 +5921,19 @@ pub fn get_agent_meta(agent_type: AgentType) -> AcpAgentMeta {
             // MCP request; codeg declares none. The spend-limit codes still have
             // no entry in the adapter's table, so
             // `connection::reclassify_codex_spend_limit` stays (see (ooo)).
+            //
+            // 2.14.0 moves the ACP SDK to ~2.14.0. Its official package uses
+            // Codex ^0.176.0; the maintained branch pins 0.177.3 so the bundled
+            // runtime and catalog expose GPT-6.3 Astra. The adapter now types
+            // provider resume refusals; `classify_session_load_error` maps all
+            // three reasons before the `session/new` fallback. Ultrafast is a
+            // generic config option, so the existing selector path carries it.
+            // `_providers/models`, v2 session deletion/cursors and native
+            // subagent background work are not used by Codeg's v1 client;
+            // file-change locations already flow through `ToolCall.locations`.
             distribution: AgentDistribution::Npx {
-                version: "2.13.0",
-                package: "@agentclientprotocol/codex-acp@2.13.0",
+                version: "2.14.0",
+                package: "@agentclientprotocol/codex-acp@2.14.0",
                 cmd: "codex-acp",
                 args: &[],
                 env: &[],
@@ -12673,8 +12682,8 @@ mod tests {
         );
         assert_npx_version(
             AgentType::Codex,
-            "2.13.0",
-            "@agentclientprotocol/codex-acp@2.13.0",
+            "2.14.0",
+            "@agentclientprotocol/codex-acp@2.14.0",
             Some("20.3.0"),
         );
         assert_npx_version(AgentType::Pi, "0.0.35", "pi-acp@0.0.35", Some("22.0.0"));

@@ -6277,13 +6277,14 @@ export type AcpEvent =
       message: string
       /**
        * Stable backend identifier: `"resource_not_found"`,
-       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`, or
-       * `"provider_mismatch"`.
+       * `"session_unavailable"`, `"session_archived"`, `"session_busy"`,
+       * `"provider_mismatch"`, `"provider_not_configured"`, or
+       * `"provider_policy_conflict"`.
        *
-       * `"provider_mismatch"` does not mean gone either: codex (0.166+) keeps a
-       * conversation on the model provider it started with and refuses it under
-       * any other, and switching back opens it. `message` is then codex's own
-       * sentence, which names both providers.
+       * The provider codes do not mean gone either: codex keeps a conversation
+       * bound to its original provider and any managed provider requirements.
+       * Correcting that configuration makes it loadable again; `message` is
+       * codex's own explanation.
        *
        * The first three mean the session is gone. `"session_busy"` does not —
        * another live holder has it open (another Codex client — the app, the

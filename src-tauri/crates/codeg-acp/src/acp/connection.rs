@@ -11583,10 +11583,15 @@ async fn run_connection(
                             tracing::warn!(target: "codeg_lib::acp::connection", 
                                 "[ACP] session/load failed ({err_str}); surfacing as session_load_failed={code}"
                             );
-                            // A provider refusal carries codex's own sentence
-                            // in `details`, which names both providers; the
-                            // banner quotes that rather than the error dump.
-                            let message = if code == "provider_mismatch" {
+                            // A provider refusal carries codex's actionable
+                            // explanation in `details`; surface that rather
+                            // than the protocol error dump.
+                            let message = if matches!(
+                                code,
+                                "provider_mismatch"
+                                    | "provider_not_configured"
+                                    | "provider_policy_conflict"
+                            ) {
                                 error_details_text(&e)
                                     .map(|details| codex_provider_refusal_text(&details).to_string())
                                     .unwrap_or(err_str)
@@ -16240,14 +16245,23 @@ fn codex_provider_refusal_text(details: &str) -> &str {
 /// own wording, which has no such promise, so the message match in
 /// [`classify_session_load_failure`] stays only as the fallback for older
 /// adapters (≤2.0.x send `details` alone, under -32603).
+///
+/// codex-acp 2.14 likewise types provider refusals as
+/// `model_provider_mismatch`, `model_provider_not_configured` or
+/// `model_provider_policy_conflict`. They all preserve the source session and
+/// require a provider/configuration change, so none may reach `session/new`.
 fn classify_session_load_error(e: &agent_client_protocol::Error) -> Option<&'static str> {
     let reason = e
         .data
         .as_ref()
         .and_then(|data| data.get("reason"))
         .and_then(serde_json::Value::as_str);
-    if reason == Some("thread_active_writer") {
-        return Some("session_busy");
+    match reason {
+        Some("thread_active_writer") => return Some("session_busy"),
+        Some("model_provider_mismatch") => return Some("provider_mismatch"),
+        Some("model_provider_not_configured") => return Some("provider_not_configured"),
+        Some("model_provider_policy_conflict") => return Some("provider_policy_conflict"),
+        _ => {}
     }
     // claude-agent-acp 0.100.0 (#1508): two of the reasons Claude Code gives
     // for not starting belong to the session, not to the machine, so a
@@ -16667,14 +16681,20 @@ async fn defer_to_connection_report(
 /// unexpected failure) is never recovered here — it keeps the existing
 /// emit-then-fall-back-to-`session/new` behaviour.
 ///
-/// `session_busy` is excluded outright, for ANY agent. Every other verdict means
-/// the session is gone, so opening a fresh one and linking the history forward
-/// loses nothing; a busy session is still there, and starting over would replace
-/// a live history with an empty session for a lock that clears on its own.
+/// Busy and provider-refusal verdicts are excluded outright, for ANY agent.
+/// Those sessions are still there; opening a fresh one would replace a live
+/// history with an empty session instead of waiting for the lock or correcting
+/// the provider configuration.
 fn recovers_load_failure_locally(agent_type: AgentType, classified: Option<&'static str>) -> bool {
-    // Both leave the session intact, and the banner's Reload opens it once the
-    // holder lets go (busy) or the provider is switched back (provider_mismatch).
-    if matches!(classified, Some("session_busy" | "provider_mismatch")) {
+    if matches!(
+        classified,
+        Some(
+            "session_busy"
+                | "provider_mismatch"
+                | "provider_not_configured"
+                | "provider_policy_conflict"
+        )
+    ) {
         return false;
     }
     classified.is_some() && transcript_dir_for(agent_type).is_some()
@@ -37490,6 +37510,30 @@ mod tests {
                 "{details}"
             );
         }
+        // codex-acp 2.14 types all three provider refusals. The reason decides
+        // even when neither the public message nor details match older text.
+        for (reason, expected) in [
+            ("model_provider_mismatch", "provider_mismatch"),
+            ("model_provider_not_configured", "provider_not_configured"),
+            ("model_provider_policy_conflict", "provider_policy_conflict"),
+        ] {
+            let typed: agent_client_protocol::Error = serde_json::from_value(serde_json::json!({
+                "code": -32600,
+                "message": "Invalid request: provider refused",
+                "data": {
+                    "reason": reason,
+                    "sessionId": "thread-id",
+                    "modelProvider": "codeg",
+                    "details": "provider refusal details"
+                }
+            }))
+            .expect("an ACP error body");
+            assert_eq!(
+                classify_session_load_error(&typed),
+                Some(expected),
+                "{reason}"
+            );
+        }
         // codex 0.170 (codex-acp 2.8.0), measured live the same way: its own
         // refusal, wrapped in the config-load error. The banner keeps only the
         // sentence naming both providers.
@@ -37527,10 +37571,13 @@ mod tests {
         );
         // Kept, never recovered locally, like a busy session.
         let custom = AgentType::custom("glm-acp-agent").expect("valid id");
-        assert!(!recovers_load_failure_locally(
-            custom,
-            Some("provider_mismatch")
-        ));
+        for code in [
+            "provider_mismatch",
+            "provider_not_configured",
+            "provider_policy_conflict",
+        ] {
+            assert!(!recovers_load_failure_locally(custom, Some(code)));
+        }
     }
 
     #[test]
