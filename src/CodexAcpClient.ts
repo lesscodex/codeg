@@ -801,7 +801,7 @@ export class CodexAcpClient {
         // Either form of provider override tells Codex to reset the model and effort.
         const restoreModel = this.canRestoreModel(thread, modelProvider);
         if (restoreModel) delete config["model_provider"];
-        const params: ExperimentalThreadResumeParams = {
+        const params = withCodegResumeOverrides({
             excludeTurns: true,
             config,
             cwd: request.cwd,
@@ -809,7 +809,7 @@ export class CodexAcpClient {
             ...(!restoreModel && {modelProvider}),
             threadId: request.sessionId,
             ...(instructions?.text !== undefined ? {developerInstructions: instructions.developerInstructions} : {}),
-        };
+        }, request._meta);
         const response = reload && thread && thread.status.type !== "notLoaded"
             ? await this.reloadThread(params, reload, thread, options?.onSubscriptionLost)
             : await this.resumeThread(params);
@@ -2094,6 +2094,42 @@ function sessionPermissionSettings(mode: AgentMode | null, cwd: string, resolved
     return {...mode.permissionSettings, cwd};
 }
 
+function withCodegResumeOverrides(
+    params: ExperimentalThreadResumeParams,
+    meta?: Record<string, unknown> | null,
+): ExperimentalThreadResumeParams {
+    // ACP has no standard resume selectors. Codeg supplies its conversation-scoped
+    // model and effort here so Codex applies them before reconstructing the thread.
+    const codeg = meta?.["codeg"];
+    if (!isJsonObject(codeg) || !isJsonObject(codeg["resume"])) {
+        return params;
+    }
+    const resume = codeg["resume"];
+    const model = nonEmptyString(resume["model"]);
+    const reasoningEffort = nonEmptyString(resume["reasoningEffort"]);
+    if (model === undefined && reasoningEffort === undefined) {
+        return params;
+    }
+    return {
+        ...params,
+        ...(model === undefined ? {} : {model}),
+        ...(reasoningEffort === undefined ? {} : {
+            config: {
+                ...(params.config ?? {}),
+                model_reasoning_effort: reasoningEffort,
+            },
+        }),
+    };
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+    if (typeof value !== "string") {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function readAdditionalDirectories(
     {cwd, additionalDirectories, _meta}: Pick<acp.NewSessionRequest, "cwd" | "additionalDirectories" | "_meta">,
 ): string[] {
@@ -2124,7 +2160,7 @@ function forceGitRootTurnDiffPaths(config: JsonObject): JsonObject {
     };
 }
 
-function isJsonObject(value: JsonValue | undefined): value is JsonObject {
+function isJsonObject(value: unknown): value is JsonObject {
     return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
