@@ -512,6 +512,12 @@ pub const PI_ACP_SOURCE_GITLINK: &str = "a761e92415986453f4bd3b491f1b1d313dddedb
 pub const PI_ACP_SOURCE_DIGEST: &str =
     "c04c492144d4b691ef142e96117e6d1a213d5812c2a19dc57e5cfeaa9484d716";
 
+/// The first maintained pi-acp release that implements Codeg's native
+/// steering contract. It is checked as an exact source identity, because the
+/// public stock 0.0.36 release has higher SemVer precedence than this local
+/// prerelease and must remain on the fallback channel.
+pub const PI_ACP_STEERING_MIN_VERSION: &str = PI_ACP_ADAPTER_VERSION;
+
 /// The identity reported by the maintained pi-acp adapter at initialize.
 pub const PI_ACP_PACKAGE_NAME: &str = "pi-acp";
 
@@ -625,43 +631,8 @@ pub fn steering_prompt_required_min_version(agent_type: AgentType) -> Option<&'s
         // Earlier versions advertise no steering at all and stay on the pull
         // channel.
         AgentType::DeepSeek => Some("0.14.0"),
-        // pi-acp 0.0.36 adds `_session/steering` (advertised as
-        // `_meta.steering.supported`) together with the opt-in: on an idle
-        // session it answers `{outcome:"promptRequired",
-        // reason:"noRunningTurn"}` and starts nothing (no model call). While
-        // a run is going it hands the note to pi's `steer` RPC and answers
-        // `injected` within a few ms; pi takes it at the next step boundary
-        // of the SAME run, once the streaming reply or the running tool call
-        // has finished (neither is cut), before the next model request.
-        // pi-acp settles `session/prompt` only on pi's `agent_settled`, so
-        // the prompt answers once, after the steered work, and nothing
-        // follows it. A steer sent right behind the prompt is answered after
-        // pi's prompt preflight (about 40 ms) and lands in that run. Under an
-        // open `ctx.ui.select`/`confirm` card it is injected at once; "No" or
-        // a cancelled card blocks the gated tool and the next step takes the
-        // note (see `steering_waits_out_open_permission`). Measured live over
-        // stdio with codeg's `clientCapabilities` and params against a
-        // scripted chat-completions server, on pi 1.10.0 and 0.87.1.
-        //
-        // One narrow window remains, measured: pi-acp still counts the run
-        // as going until it reads pi's `agent_settled`, but pi has taken its
-        // last steering poll a few ms earlier. A steer in that gap (7 of 86
-        // sent within 25 ms of the turn end) is answered `injected`, pi keeps
-        // it queued, and the prompt ends without it. No turn starts and no
-        // frame follows; the note reaches the model with the next
-        // `session/prompt`, after that prompt's text, and is lost if none
-        // comes before the pi process exits.
-        //
-        // pi itself should be 0.84.4 or newer (`PI_MIN_RUNTIME_VERSION`, which
-        // the settings panel warns below): on `session/cancel` pi-acp drops
-        // the notes pi has not taken with pi's `clear_queue` RPC (pi 0.84.4).
-        // Without it (measured on 0.81.0 and 0.84.3) the note outlives the
-        // cancel, and a cancel that lands while the model streams lets pi run
-        // the note anyway: a model request and a 2 s tool call after
-        // `session/cancel`, the prompt answering `cancelled` only once they
-        // finished. codeg does not ask pi its version on connect (see
-        // `pi_launch_preflight`), so on such a pi this stays a warning.
-        AgentType::Pi => Some("0.0.36"),
+        // Stock Pi supports steering but can abort before queue cleanup succeeds.
+        AgentType::Pi => Some(PI_ACP_STEERING_MIN_VERSION),
         // Kimi Code 2.11.0 adds `_session/steering` (#6483, advertised as
         // `_meta.steering.supported`); 2.10.2 advertises nothing and answers
         // the method with -32601. The contract comes without an opt-in: with
@@ -14606,10 +14577,11 @@ mod tests {
         // fixed the latter (claude-agent-acp 0.65.0 / #958), NOT the one that
         // introduced the opt-in — every 0.64.x settles the prompt early (#934).
         // codex-acp's active path always kept the prompt in flight, and 2.4.0
-        // (#593) is the first release with the opt-in. Everyone else stays
-        // None and rides the MCP pull channel. Flipping an agent on here
-        // without the runtime `agent_info.version` proof is not enough by
-        // design.
+        // (#593) is the first release with the opt-in. Pi's maintained
+        // adapter has its own identity/version floor; the public stock 0.0.36
+        // adapter stays on the pull channel. Everyone else stays None
+        // and rides the MCP pull channel. Flipping an agent on here without
+        // the runtime `agent_info.version` proof is not enough by design.
         assert_eq!(
             steering_prompt_required_min_version(AgentType::ClaudeCode),
             Some("0.65.0")
@@ -14623,10 +14595,9 @@ mod tests {
             steering_prompt_required_min_version(AgentType::DeepSeek),
             Some("0.14.0")
         );
-        // pi-acp shipped steering and the opt-in together in 0.0.36.
         assert_eq!(
             steering_prompt_required_min_version(AgentType::Pi),
-            Some("0.0.36")
+            Some(PI_ACP_STEERING_MIN_VERSION)
         );
         // Kimi Code ships steering, `promptRequired` included, in 2.11.0.
         assert_eq!(
