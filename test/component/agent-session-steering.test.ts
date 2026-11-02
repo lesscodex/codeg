@@ -193,11 +193,12 @@ test('PiAcpSession: cancel clears the queue after steers pi is still queueing', 
   const steering = session.steer('steered')
   const cancelling = session.cancel()
   await new Promise(resolve => setTimeout(resolve, 0))
-  assert.equal(proc.abortCount, 1)
+  assert.equal(proc.abortCount, 0)
   assert.deepEqual(calls, [])
 
   releaseSteer()
   await Promise.all([steering, cancelling])
+  assert.equal(proc.abortCount, 1)
   assert.deepEqual(calls, ['steer', 'clear_queue'])
   proc.emit({ type: 'agent_settled' })
   assert.equal(await turn, 'cancelled')
@@ -219,7 +220,7 @@ test('PiAcpAgent: _session/steering does not inject into a cancelled turn', asyn
   assert.equal(await turn, 'cancelled')
 })
 
-test('PiAcpSession: cancel sends abort without waiting for clear_queue', async () => {
+test('PiAcpSession: cancel waits for clear_queue before abort', async () => {
   const { session, proc } = setup()
   let releaseClear!: () => void
   proc.clearQueue = () => new Promise<void>(resolve => (releaseClear = resolve))
@@ -227,9 +228,10 @@ test('PiAcpSession: cancel sends abort without waiting for clear_queue', async (
   const turn = session.prompt('first')
   const cancelling = session.cancel()
 
-  assert.equal(proc.abortCount, 1)
+  assert.equal(proc.abortCount, 0)
   releaseClear()
   await cancelling
+  assert.equal(proc.abortCount, 1)
   proc.emit({ type: 'agent_settled' })
   assert.equal(await turn, 'cancelled')
 })

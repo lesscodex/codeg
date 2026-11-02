@@ -67,7 +67,7 @@ function stripAnsi(s: string): string {
 }
 
 type PiRpcCommand =
-  | { type: 'prompt'; id?: string; message: string; images?: unknown[] }
+  | { type: 'prompt'; id?: string; message: string; images?: unknown[]; streamingBehavior?: 'steer' | 'followUp' }
   | { type: 'steer'; id?: string; message: string; images?: unknown[] }
   | { type: 'clear_queue'; id?: string }
   | { type: 'abort'; id?: string }
@@ -441,8 +441,17 @@ export class PiRpcProcess {
     return lines
   }
 
-  async prompt(message: string, images: unknown[] = []): Promise<PiPromptDisposition | undefined> {
-    const res = await this.request({ type: 'prompt', message, images })
+  async prompt(
+    message: string,
+    images: unknown[] = [],
+    streamingBehavior?: 'steer' | 'followUp'
+  ): Promise<PiPromptDisposition | undefined> {
+    const res = await this.request({
+      type: 'prompt',
+      message,
+      images,
+      ...(streamingBehavior ? { streamingBehavior } : {})
+    })
     if (!res.success) throw new Error(`pi prompt failed: ${res.error ?? JSON.stringify(res.data)}`)
     const disposition =
       res.data && typeof res.data === 'object' && 'disposition' in res.data ? res.data.disposition : undefined

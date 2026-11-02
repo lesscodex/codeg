@@ -69,6 +69,73 @@ type AdvertisedModel = {
 const MODEL_CONFIG_ID = 'model'
 const THOUGHT_LEVEL_CONFIG_ID = 'thought_level'
 
+type SteeringRequestParams = {
+  sessionId: string
+  prompt: ContentBlock[]
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseSteeringRequest(params: unknown): SteeringRequestParams {
+  if (!isRecord(params)) throw RequestError.invalidParams('steering params must be an object')
+
+  if (typeof params.sessionId !== 'string' || !params.sessionId) {
+    throw RequestError.invalidParams('sessionId must be a non-empty string')
+  }
+
+  if (!Array.isArray(params.prompt)) {
+    throw RequestError.invalidParams('prompt must be an array of content blocks')
+  }
+
+  for (const block of params.prompt) {
+    if (!isRecord(block) || typeof block.type !== 'string') {
+      throw RequestError.invalidParams('prompt contains an invalid content block')
+    }
+
+    if (!['text', 'image', 'resource_link', 'resource', 'audio'].includes(block.type)) {
+      throw RequestError.invalidRequest(`unsupported steering content block: ${block.type}`)
+    }
+
+    if (block.type === 'audio') {
+      throw RequestError.invalidRequest('audio steering content blocks are unsupported')
+    }
+    if (block.type === 'text' && typeof block.text !== 'string') {
+      throw RequestError.invalidParams('text steering content blocks require text')
+    }
+    if (block.type === 'image' && (typeof block.mimeType !== 'string' || typeof block.data !== 'string')) {
+      throw RequestError.invalidParams('image steering content blocks require mimeType and data')
+    }
+    if (block.type === 'resource_link' && typeof block.uri !== 'string') {
+      throw RequestError.invalidParams('resource_link steering content blocks require uri')
+    }
+    if (block.type === 'resource' && !isRecord(block.resource)) {
+      throw RequestError.invalidParams('resource steering content blocks require resource')
+    }
+  }
+
+  if (params._meta !== undefined && params._meta !== null && !isRecord(params._meta)) {
+    throw RequestError.invalidParams('_meta must be an object or null')
+  }
+
+  const meta = isRecord(params._meta) ? params._meta : undefined
+  if (meta?.steering !== undefined && !isRecord(meta.steering)) {
+    throw RequestError.invalidParams('_meta.steering must be an object')
+  }
+  const steeringValue = meta?.steering
+  const steering = isRecord(steeringValue) ? steeringValue : undefined
+  const idleBehavior = steering?.idleBehavior
+  if (idleBehavior !== undefined && idleBehavior !== 'promptRequired') {
+    throw RequestError.invalidParams('unsupported steering idleBehavior')
+  }
+
+  return {
+    sessionId: params.sessionId,
+    prompt: params.prompt as ContentBlock[]
+  }
+}
+
 // pi's terminal trims input before looking for a command; its RPC prompt and steer do not.
 function commandText(message: string): string {
   const trimmed = message.trimStart()
@@ -503,26 +570,19 @@ export class PiAcpAgent implements ACPAgent {
   }
 
   private async steering(params: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const sessionId = params.sessionId
-    if (typeof sessionId !== 'string' || !Array.isArray(params.prompt)) {
-      throw RequestError.invalidParams('sessionId and prompt are required')
-    }
-
-    const prompt = params.prompt as ContentBlock[]
+    const { sessionId, prompt } = parseSteeringRequest(params)
+    const meta = params._meta as { steering?: { idleBehavior?: unknown } } | undefined
+    const owned = meta?.steering?.idleBehavior === 'promptRequired'
     const session = await this.restoreSession(sessionId)
 
     if (session.isRunning) {
       const { message, images } = promptToPiMessage(prompt)
-      try {
-        await session.steer(commandText(message), images)
-        return { outcome: 'injected' }
-      } catch {
-        return { outcome: 'failed' }
-      }
+      const outcome = await session.steer(commandText(message), images)
+      if (outcome === 'injected') return { outcome }
+      if (!owned) return { outcome: 'failed' }
     }
 
-    const meta = params._meta as { steering?: { idleBehavior?: unknown } } | undefined
-    if (meta?.steering?.idleBehavior === 'promptRequired') {
+    if (owned) {
       return { outcome: 'promptRequired', reason: 'noRunningTurn' }
     }
     if (session.isClosed) return { outcome: 'failed' }

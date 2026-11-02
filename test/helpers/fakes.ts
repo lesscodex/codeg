@@ -35,6 +35,8 @@ export class FakePiRpcProcess {
   readonly steers: Array<{ message: string; images: unknown[] }> = []
   /** When set, `steer()` rejects with this error. */
   steerError: unknown = null
+  clearQueueCount = 0
+  clearQueueError: unknown = null
   abortCount = 0
   getSessionStatsCount = 0
 
@@ -62,7 +64,10 @@ export class FakePiRpcProcess {
     this.steers.push({ message, images })
   }
 
-  async clearQueue(): Promise<void> {}
+  async clearQueue(): Promise<void> {
+    this.clearQueueCount++
+    if (this.clearQueueError) throw this.clearQueueError
+  }
 
   async abort(): Promise<void> {
     this.abortCount += 1

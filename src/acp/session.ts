@@ -556,11 +556,15 @@ export class PiAcpSession {
   }
 
   /** Inject a message into the running turn. Callers must check `isRunning` first. */
-  async steer(message: string, images: unknown[] = []): Promise<void> {
+  async steer(message: string, images: unknown[] = []): Promise<'injected' | 'promptRequired'> {
+    if (!this.isRunning) return 'promptRequired'
     const steer = this.proc.steer(message, images)
     this.steersInFlight.add(steer)
     try {
       await steer
+      return 'injected'
+    } catch {
+      return 'promptRequired'
     } finally {
       this.steersInFlight.delete(steer)
     }
@@ -585,19 +589,12 @@ export class PiAcpSession {
       })
     }
 
-    // pi keeps queued steering messages across an abort and delivers them with the next prompt.
-    // Not awaited before abort, so a new prompt can't slip in between and be aborted. pi handles
-    // commands concurrently, so steers it hasn't queued yet must finish first or clear_queue misses them.
-    const steers = [...this.steersInFlight]
-    const clear = () => this.proc.clearQueue().catch(() => {})
-    const cleared = steers.length
-      ? Promise.allSettled(steers).then(clear)
-      : this.pendingTurn || this.untrackedRun
-        ? clear()
-        : undefined
-
-    // Abort the currently running turn (if any). If nothing is running, this is a no-op.
-    await Promise.all([cleared, this.proc.abort()])
+    // A late abort must never hit the prompt that follows this one.
+    const owner = this.pendingTurn
+    if (this.steersInFlight.size) await Promise.allSettled(this.steersInFlight)
+    if (this.pendingTurn !== owner) return
+    if (owner || this.untrackedRun) await this.proc.clearQueue()
+    if (this.pendingTurn === owner) await this.proc.abort()
   }
 
   async setSessionName(name: string): Promise<void> {
@@ -820,6 +817,7 @@ export class PiAcpSession {
   private async settleTurn(turn: PendingTurn, handled = false): Promise<void> {
     if (this.pendingTurn !== turn || (handled && turn.modelStarted)) return
 
+    if (this.steersInFlight.size) await Promise.allSettled(this.steersInFlight)
     // Deliver pi events and context usage before settling the ACP request. A refresh may already
     // be in flight, so bound the whole wait rather than each request.
     this.releaseAnswer()
