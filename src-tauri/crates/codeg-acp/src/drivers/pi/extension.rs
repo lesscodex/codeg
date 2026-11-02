@@ -2,8 +2,8 @@
 //! loads it (DESIGN §3.2, §16.4).
 //!
 //! The extension (`resources/pi-extension/codeg.ts`) registers the MCP
-//! servers Codeg hands the session with `registerMcpServer(…, exposure:
-//! "direct")`, so Pi gets delegation, questions and feedback through
+//! servers Codeg hands the session. A dedicated Pi MCP client exposes
+//! the companion directly, so Pi gets delegation, questions and feedback through
 //! `mcp__codeg__*`. It is embedded here and written, before each launch, to
 //! `<root>/codeg-<short sha>.ts` (atomically, and only when the file there
 //! differs), so every Pi process loads exactly this build's file; the launch
@@ -127,7 +127,7 @@ pub fn servers_json(servers: &[McpServer]) -> Option<String> {
 fn string_map(map: &BTreeMap<String, String>) -> Value {
     Value::Object(
         map.iter()
-            .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+            .map(|(key, value)| (key.clone(), Value::String(value.replace('$', "$$").replace('!', "$!"))))
             .collect(),
     )
 }
@@ -183,6 +183,8 @@ mod tests {
             assert!(!line.contains("require("), "{line}");
         }
         assert!(SOURCE.contains("registerMcpServer"));
+        assert!(SOURCE.contains("createMcpExtension("));
+        assert!(SOURCE.contains("getMcpServers: () => []"));
         assert!(SOURCE.contains("exposure: \"direct\""));
         assert!(SOURCE.contains(MCP_VAR));
         // The variables of a launch limited to one provider: the names are
@@ -238,6 +240,12 @@ mod tests {
         assert_eq!(parsed["docs"]["url"], "https://example.invalid/mcp");
         assert_eq!(parsed["docs"]["headers"]["Authorization"], "Bearer x");
         assert_eq!(servers_json(&[]), None);
+    }
+
+    #[test]
+    fn server_values_stay_literal_in_pi() {
+        let values = BTreeMap::from([("value".to_owned(), "!echo $HOME".to_owned())]);
+        assert_eq!(string_map(&values)["value"], "$!echo $$HOME");
     }
 
     #[test]

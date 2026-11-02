@@ -402,7 +402,26 @@ impl Rig {
         let dir = tempfile::tempdir().expect("a temp dir");
         let sessions = dir.path().join("sessions");
         fs::create_dir_all(&sessions).unwrap();
-        let records = json_lines(&recording(case.case).join(case.wire));
+        let mut records = json_lines(&recording(case.case).join(case.wire));
+        // This recording predates the dedicated steer call. Replay the same
+        // queue events, with its command and acknowledgement on the new RPC.
+        if case.case == "1.10.0/streaming-behavior" {
+            let mut id = None;
+            for record in &mut records {
+                let frame = &mut record["line"];
+                if frame["type"] == "prompt"
+                    && frame["streamingBehavior"] == "steer"
+                    && frame["message"] == "Reply with exactly: steered"
+                {
+                    id = Some(frame["id"].clone());
+                    frame["type"] = json!("steer");
+                } else if frame["type"] == "response" && id.as_ref() == Some(&frame["id"]) {
+                    frame["command"] = json!("steer");
+                    frame["data"] = Value::Null;
+                    id = None;
+                }
+            }
+        }
         let source = case.session.map(|session| transcript(case.case, session));
         let keep = case.keep_id.then(|| case.session.unwrap_or_default().to_owned());
         let exit_at_end = case.exit_at_end;
@@ -653,6 +672,7 @@ async fn a_busy_refusal_is_rejected_and_a_cleared_queue_cancels_its_turns() {
     assert_eq!(rig.host.until_ended(&t4).await.stop_reason, StopReason::Cancelled);
     assert_eq!(rig.host.until_ended(&t2).await.stop_reason, StopReason::Cancelled);
     assert!(rig.host.end_of(&t3).is_none(), "a rejected prompt has no turn to end");
+    assert_eq!(rig.kinds(0).iter().filter(|kind| *kind == "steer").count(), 1);
     let behaviors: Vec<String> = rig
         .commands(0)
         .iter()
@@ -661,7 +681,7 @@ async fn a_busy_refusal_is_rejected_and_a_cleared_queue_cancels_its_turns() {
         .collect();
     assert_eq!(
         behaviors,
-        ["followUp", "followUp", "followUp", "followUp", "steer"]
+        ["followUp", "followUp", "followUp", "followUp"]
     );
     rig.close().await;
 }
@@ -1599,6 +1619,37 @@ async fn a_stop_during_a_compaction_withdraws_the_held_prompt() {
 
 /// Pi compacting in the middle of a run goes on with the run afterwards: a
 /// stop then has to end both.
+#[tokio::test]
+async fn pi_rejects_a_late_steer_and_does_not_abort_after_a_failed_clear() {
+    let rig = Rig::scripted(|_| Script::new()).await;
+    rig.new_session().await;
+    let t1 = turn("t1");
+    let pi = start_run(&rig, &t1, "keep going").await;
+    let stale = dispatch("late", &turn("earlier"), "too late");
+    let result = rig
+        .driver
+        .steering()
+        .unwrap()
+        .steer(FENCE, stale)
+        .await
+        .unwrap();
+    assert_eq!(result, SteerOutcome::PromptRequired);
+    let cancel = tokio::spawn({
+        let driver = rig.driver.clone();
+        async move { driver.cancel(FENCE).await }
+    });
+    let clear = command_of(&pi, "clear_queue", 0).await;
+    pi.respond(&clear, false, Value::Null);
+    assert!(cancel.await.unwrap().is_err());
+    assert!(!rig
+        .kinds(0)
+        .iter()
+        .any(|kind| kind == "abort" || kind == "steer"));
+    pi.send(&json!({"type": "agent_settled", "aborted": false}));
+    rig.host.until_ended(&t1).await;
+    rig.close().await;
+}
+
 #[tokio::test]
 async fn a_stop_during_a_compaction_in_a_run_ends_the_run() {
     let rig = Rig::scripted(|_| Script::new()).await;
@@ -2722,7 +2773,14 @@ async fn a_stop_answers_the_dialog_of_a_running_command() {
     rig.host.until_opened("sure").await;
     assert_eq!(prompt.await.unwrap(), DispatchOutcome::Admitted);
 
-    rig.driver.cancel(FENCE).await.unwrap();
+    let cancel = tokio::spawn({
+        let driver = rig.driver.clone();
+        async move { driver.cancel(FENCE).await }
+    });
+    let clear = command_of(&pi, "clear_queue", 0).await;
+    assert!(!cancel.is_finished());
+    pi.respond(&clear, true, json!({"steering": [], "followUp": []}));
+    cancel.await.unwrap().unwrap();
     until_written(&pi, &requests::cancelled("sure")).await;
     pi.respond(&command, true, json!({"disposition": "handled"}));
     rig.host.until_ended(&t1).await;

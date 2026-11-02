@@ -228,6 +228,7 @@ pub struct PiDriver {
 
 /// A running process and its session.
 struct Live {
+    steering: tokio::sync::Mutex<()>,
     shared: Arc<Shared>,
     transport: Arc<Transport>,
     /// How the process ended, once the actor has handled its exit.
@@ -972,6 +973,7 @@ impl PiDriver {
             tokio::spawn(async move { tell_commands(&shared, &transport, launch, cwd).await });
         }
         let live = Arc::new(Live {
+            steering: tokio::sync::Mutex::new(()),
             shared,
             transport,
             ended,
@@ -1856,8 +1858,10 @@ async fn handle_event(shared: &Arc<Shared>, transport: &Arc<Transport>, event: V
                 let success = event.get("success").and_then(Value::as_bool) == Some(true);
                 let data = event.get("data").unwrap_or(&Value::Null);
                 match str_of(&event, "command") {
-                    Some("prompt") => {
-                        let answer = if success {
+                    Some("prompt" | "steer") => {
+                        let answer = if success && str_of(&event, "command") == Some("steer") {
+                            Answer::Disposition(Some("queued"))
+                        } else if success {
                             Answer::Disposition(str_of(data, "disposition"))
                         } else {
                             Answer::Refused(str_of(&event, "error").unwrap_or("pi refused it"))
@@ -2192,6 +2196,7 @@ enum Write {
 /// does the call wait for the write. A `cancel` that takes the lock first
 /// means the frame is never queued; one that comes after finds it written.
 async fn send_op(live: &Live, op_id: &str, command: Value) -> Option<DispatchOutcome> {
+    let is_prompt = command["type"] == "prompt";
     let request = live.transport.reserve_id();
     let mut frame = match live.transport.frame(request.clone(), command, true) {
         Ok(frame) => Some(frame),
@@ -2201,11 +2206,24 @@ async fn send_op(live: &Live, op_id: &str, command: Value) -> Option<DispatchOut
         // `cancel` withdraws it while it waits.
         wait_until(&live.shared, None, |state| {
             !state.is_compacting() || !state.turns.is_waiting(op_id)
+                || state.turns.op(op_id).is_some_and(|op| op.kind == OpKind::Steer)
         })
         .await;
         let step = {
+            // A clear already in progress must not also discard the next prompt.
+            let _gate = if is_prompt {
+                Some(live.steering.lock().await)
+            } else {
+                None
+            };
             let mut state = live.shared.lock();
             if !state.turns.is_waiting(op_id) {
+                Write::Withdrawn
+            } else if state.turns.op(op_id).is_some_and(|op| {
+                op.kind == OpKind::Steer
+                    && (state.turns.current() != Some(&op.turn) || state.is_compacting())
+            }) {
+                state.turns.withdraw_steer(op_id);
                 Write::Withdrawn
             } else if state.is_compacting() {
                 Write::Held
@@ -2390,12 +2408,17 @@ impl AgentDriver for PiDriver {
         let Some(live) = self.live() else {
             return Ok(());
         };
+        let owner = live.shared.lock().turn_id();
+        let _steering = live.steering.lock().await;
         // Withdraw what waits for a compaction before anything is sent. A
         // compaction Pi started during the run goes with it: `abort` ends
         // both, and without one Pi would run on after compacting.
         let (plan, stop_compaction, asked) = {
             let mut guard = live.shared.lock();
             let state = &mut *guard;
+            if state.turn_id() != owner {
+                return Ok(());
+            }
             // A `/compact` prompt's compaction is Codeg's: `abort` stops it.
             let stop_compaction = match state.compact_turn.as_mut() {
                 Some(compact) if !compact.cancelled => {
@@ -2416,30 +2439,43 @@ impl AgentDriver for PiDriver {
                 .requests
                 .withdraw(self.fence, &id, CancelCause::TurnEnded);
         }
-        if plan.clear_queue {
-            // First, so nothing queued starts after the stop; its answer
-            // reaches the actor, which cancels what it dropped.
-            let id = live.transport.reserve_id();
-            if let Ok(pending) = live
-                .transport
-                .send_as(id, json!({"type": "clear_queue"}), true)
-                .await
-            {
-                let _ = pending.response_within(QUEUE_WAIT).await;
+        let stopped = async {
+            if plan.clear_queue {
+                let id = live.transport.reserve_id();
+                let pending = live
+                    .transport
+                    .send_as(id, json!({"type": "clear_queue"}), true)
+                    .await
+                    .map_err(|error| request_failure(error.to_string()))?;
+                let cleared = pending
+                    .response_within(QUEUE_WAIT)
+                    .await
+                    .map_err(|error| request_failure(error.to_string()))?;
+                if !cleared.success {
+                    return Err(request_failure(cleared.error_text()));
+                }
             }
+            if (plan.abort || stop_compaction) && live.shared.lock().turn_id() == owner {
+                live.transport
+                    .send(json!({"type": "abort"}))
+                    .await
+                    .map_err(|error| request_failure(error.to_string()))?;
+            }
+            Ok(())
         }
-        if plan.abort || stop_compaction {
-            // Pi answers `abort` only after the run settled; the turn ends
-            // at `agent_settled{aborted:true}` (a `/compact` turn when its
-            // `compact` is answered).
-            let _ = live.transport.send(json!({"type": "abort"})).await;
-        }
+        .await;
         // After the abort, so that no other tool call starts: Pi waits for these
         // before it ends the turn.
         for id in &asked {
             let _ = live.transport.write(&requests::cancelled(id)).await;
         }
-        Ok(())
+        if stopped.is_err() {
+            let mut state = live.shared.lock();
+            if state.stopped == owner {
+                state.stopped = None;
+            }
+        }
+        stopped
     }
 
     /// Pi answers a stop by ending the turn, so one whose turn is still open
@@ -2592,16 +2628,24 @@ impl Steering for PiDriver {
     async fn steer(&self, fence: Fence, dispatch: Dispatch) -> Result<SteerOutcome, DriverError> {
         self.check(fence)?;
         let live = self.live_or_closed()?;
-        if live.shared.lock().turns.current().is_none() {
-            return Ok(SteerOutcome::PromptRequired);
-        }
+        let _steering = live.steering.lock().await;
         let (message, images) = turn::prompt_input(&dispatch.input);
         if images.is_empty() && commands::is_command(&message) {
             return Ok(SteerOutcome::PromptRequired);
         }
         let op_id = dispatch.op_id.clone();
-        let op = Op::new(&op_id, &dispatch.turn, OpKind::Steer);
-        live.shared.lock().turns.register(op);
+        {
+            let mut state = live.shared.lock();
+            if state.turns.current() != Some(&dispatch.turn)
+                || state.is_stopping(Some(&dispatch.turn.turn_id))
+                || state.is_compacting()
+            {
+                return Ok(SteerOutcome::PromptRequired);
+            }
+            state
+                .turns
+                .register(Op::new(&op_id, &dispatch.turn, OpKind::Steer));
+        }
         let command = turn::prompt_command(&message, &images, StreamingBehavior::Steer);
         if let Some(outcome) = send_op(&live, &op_id, command).await {
             return match outcome {

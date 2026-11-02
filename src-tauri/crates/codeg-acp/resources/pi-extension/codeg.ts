@@ -19,10 +19,11 @@
 // Codeg writes this file; changes to it are overwritten.
 
 import * as piAi from "@earendil-works/pi-ai"
-import type {
-  ExtensionAPI,
-  McpServerConfig,
-  ProviderConfig,
+import {
+  createMcpExtension,
+  type ExtensionAPI,
+  type McpServerConfig,
+  type ProviderConfig,
 } from "@earendil-works/pi-coding-agent"
 
 const CONFIG_VAR = "CODEG_PI_MCP"
@@ -215,7 +216,18 @@ export default function codeg(pi: ExtensionAPI) {
     }
     const config = { ...entry, exposure: "direct" } as McpServerConfig
     try {
-      pi.registerMcpServer(name, config)
+      if (name === "codeg") {
+        // An installed MCP adapter may intercept registration and defer discovery.
+        // Give only the companion its own Pi client, without taking over /mcp.
+        createMcpExtension({
+          loadConfig: () => ({
+            servers: [{ name, config, source: CONFIG_VAR }],
+            errors: [],
+          }),
+        })({ ...pi, getMcpServers: () => [], registerCommand: () => {} })
+      } else {
+        pi.registerMcpServer(name, config)
+      }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       problems.push(`MCP server "${name}" was not registered: ${message}`)

@@ -1,8 +1,7 @@
 //! Prompts, steers and turn ends over Pi RPC (DESIGN §2.1, §3.2, §16.4).
 //!
-//! - Every prompt is RPC `prompt`, and always carries `streamingBehavior`
-//!   (`followUp` for a prompt, `steer` for a steer): without it a busy Pi
-//!   refuses it (`streaming-behavior`). A `!cmd` is text like any other.
+//! - Ordinary prompts use `followUp`. A steer uses the dedicated RPC so
+//!   delivery racing a turn end cannot start another run.
 //! - Pi answers `prompt` after its preflight (input hooks, skill and template
 //!   expansion, a compaction): `handled` (an extension command, nothing ran)
 //!   → `Handled`; `started` → the next run is this prompt's; `queued` → it
@@ -61,15 +60,6 @@ pub enum StreamingBehavior {
     Steer,
 }
 
-impl StreamingBehavior {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::FollowUp => "followUp",
-            Self::Steer => "steer",
-        }
-    }
-}
-
 /// A prompt's text and images, the way Pi's `prompt` takes them. Embedded
 /// resources are inlined into the text, links named.
 pub fn prompt_input(input: &[PromptInputBlock]) -> (String, Vec<Value>) {
@@ -107,11 +97,12 @@ pub fn prompt_input(input: &[PromptInputBlock]) -> (String, Vec<Value>) {
 
 /// The `prompt` command.
 pub fn prompt_command(message: &str, images: &[Value], behavior: StreamingBehavior) -> Value {
-    let mut command = json!({
-        "type": "prompt",
-        "message": message,
-        "streamingBehavior": behavior.as_str(),
-    });
+    let mut command = match behavior {
+        StreamingBehavior::FollowUp => {
+            json!({"type": "prompt", "message": message, "streamingBehavior": "followUp"})
+        }
+        StreamingBehavior::Steer => json!({"type": "steer", "message": message}),
+    };
     if !images.is_empty() {
         command["images"] = Value::Array(images.to_vec());
     }
@@ -123,7 +114,7 @@ pub fn prompt_command(message: &str, images: &[Value], behavior: StreamingBehavi
 pub enum OpKind {
     /// `prompt` with `followUp`.
     Prompt,
-    /// `prompt` with `steer`.
+    /// The dedicated `steer` command.
     Steer,
 }
 
@@ -362,7 +353,12 @@ impl TurnState {
         self.ops.push(op);
     }
 
-    /// Whether `op_id` still waits to be written.
+    pub fn withdraw_steer(&mut self, op_id: &str) {
+        if let Some(at) = self.position(op_id) {
+            self.ops[at].stage = Stage::Withdrawn;
+        }
+    }
+
     pub fn is_waiting(&self, op_id: &str) -> bool {
         self.op(op_id).is_some_and(|op| op.stage == Stage::Waiting)
     }
@@ -781,11 +777,11 @@ impl TurnState {
             return Ok(SteerOutcome::Injected);
         }
         match self.ops.remove(at).stage {
-            Stage::Refused(failure) => Err(DriverError::Failed(failure)),
+            Stage::Refused(_) | Stage::Withdrawn => Ok(SteerOutcome::PromptRequired),
             Stage::Gone => Err(DriverError::failed(limits::transport_failure(
                 "pi exited before it answered the steer",
             ))),
-            Stage::Waiting | Stage::Withdrawn => Err(DriverError::failed(Failure::new(
+            Stage::Waiting => Err(DriverError::failed(Failure::new(
                 FailureClass::Request,
                 "the steer was stopped before it was sent",
             ))),
@@ -917,14 +913,15 @@ mod tests {
     }
 
     #[test]
-    fn every_prompt_carries_a_streaming_behavior() {
+    fn a_steer_cannot_start_a_fresh_prompt() {
         let command = prompt_command("hi", &[], StreamingBehavior::FollowUp);
         assert_eq!(
             command,
             json!({"type": "prompt", "message": "hi", "streamingBehavior": "followUp"})
         );
         let steer = prompt_command("go", &[json!({"type": "image"})], StreamingBehavior::Steer);
-        assert_eq!(steer["streamingBehavior"], "steer");
+        assert_eq!(steer["type"], "steer");
+        assert!(steer.get("streamingBehavior").is_none());
         assert_eq!(steer["images"][0]["type"], "image");
         // A `!cmd` is text like any other.
         let shell = prompt_command("!rm -rf build", &[], StreamingBehavior::FollowUp);
