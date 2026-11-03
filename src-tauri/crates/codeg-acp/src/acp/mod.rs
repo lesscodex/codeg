@@ -53,6 +53,7 @@ pub mod minimax_code;
 pub mod npm_package;
 pub mod one_shot;
 pub mod opencode_catalog;
+pub mod opencode_backend;
 pub mod opencode_config;
 pub mod opencode_credentials;
 pub mod opencode_launch;
