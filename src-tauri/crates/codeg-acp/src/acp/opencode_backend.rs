@@ -28,11 +28,12 @@ const RUNTIME_PREREQUISITES: &str = "runtime-prerequisites.json";
 const DOCKER_OPENCODE_ACP_DIR: &str = "/opt/codeg/opencode-acp";
 
 /// The maintained source identity is part of the launch gate. A staged
-/// manifest must prove both values before the bundled executable is selected.
+/// manifest must prove both values before OpenCode can opt into native
+/// steering. Missing or invalid source proof is fatal.
 pub(crate) const OPENCODE_SOURCE_GITLINK: Option<&str> =
-    Some("682f773286ab10c2f7dc5048260f5694408a4496");
+    Some("80b523ba64227772fff01ed97b43a37b828c2c2f");
 pub(crate) const OPENCODE_SOURCE_DIGEST: Option<&str> =
-    Some("385bbecd5c8f9fcae97d320f8d56b569a42a27450934b9ddd8debf380ff46c46");
+    Some("45ffdd5e6d4903d55f1c5fb9b00a01f0f8dff14c5f55a1c00a511ca400cd5404");
 
 #[cfg(feature = "tauri-runtime")]
 static DESKTOP_RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
@@ -163,7 +164,7 @@ pub(crate) async fn build_agent(
     runtime_env: &BTreeMap<String, String>,
     stderr_tail: &Arc<StderrTail>,
     scratch: Option<&Path>,
-) -> Result<AcpAgent, AcpError> {
+) -> Result<(AcpAgent, MaintainedAdapterIdentity), AcpError> {
     if meta.agent_type != AgentType::OpenCode {
         return Err(AcpError::SpawnFailed(
             "OpenCode ACP backend received metadata for a different agent".to_string(),
@@ -177,7 +178,7 @@ pub(crate) async fn build_agent(
         ));
     };
 
-    packaged_adapter_identity().ok_or_else(|| {
+    let identity = packaged_adapter_identity().ok_or_else(|| {
         AcpError::SdkNotInstalled(
             "The bundled OpenCode ACP adapter is missing or failed source identity validation"
                 .to_string(),
@@ -201,7 +202,7 @@ pub(crate) async fn build_agent(
     let agent = AcpAgent::from_args(&refs)
         .map(|agent| agent.with_debug(agent_debug_callback(agent_name, tail, false)))
         .map_err(|err| AcpError::SpawnFailed(err.to_string()))?;
-    Ok(agent)
+    Ok((agent, identity))
 }
 
 #[cfg(test)]
