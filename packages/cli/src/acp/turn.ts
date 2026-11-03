@@ -1,6 +1,7 @@
 import type { CancelNotification, PromptRequest, PromptResponse, RequestError } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
 import type { Session } from "@opencode/schema/session"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import {
   Cause,
@@ -14,6 +15,7 @@ import {
   Option,
   Queue,
   Ref,
+  Semaphore,
   Scope,
   Stream,
 } from "effect"
@@ -28,17 +30,12 @@ import { ACPError } from "./error"
 import { ACPPermission } from "./permission"
 import { ACPPrompt } from "./prompt"
 import type { ACPSessions, Attached } from "./sessions"
+import { ACPSteering } from "./steering"
 import { ACPTranslate } from "./translate"
-
-export type SteeringRequest = { readonly sessionId: string; readonly prompt: PromptRequest["prompt"] }
-export type SteeringResponse =
-  | { readonly outcome: "injected" }
-  | { readonly outcome: "promptRequired"; readonly reason: "noRunningTurn" }
 
 export interface Interface {
   readonly prompt: (input: PromptRequest, signal: AbortSignal) => Effect.Effect<PromptResponse, ACPError.Failure>
-  /** Redirects a running turn; an idle session is left alone so a steer never starts a turn. */
-  readonly steer: (input: SteeringRequest) => Effect.Effect<SteeringResponse, ACPError.Failure>
+  readonly steer: (input: ACPSteering.Params) => Effect.Effect<ACPSteering.Response, ACPError.Failure>
   readonly cancel: (input: CancelNotification) => Effect.Effect<void>
   /** Unlike `cancel`, interrupts an idle session too, since server work can outlive its turn. */
   readonly close: (sessionID: string) => Effect.Effect<void, ACPError.Error | RequestError>
@@ -73,6 +70,7 @@ type Turn = {
 }
 
 type Prompt = Turn & {
+  readonly owner: Owner
   // Before delivery and after the terminal event the subscription belongs to the background.
   background?: Turn
 }
@@ -80,6 +78,21 @@ type Prompt = Turn & {
 type Background = {
   readonly state: Ref.Ref<ACPTranslate.TurnState>
   readonly active?: { readonly fiber: Fiber.Fiber<unknown, unknown>; readonly turn: Turn }
+}
+
+type AcceptedSteer = {
+  readonly id: SessionMessage.ID
+  readonly completion: Deferred.Deferred<ACPSteering.Response, ACPError.Failure>
+  state: "pending" | "cancelling" | "delivered" | "cancelled"
+}
+
+type Owner = {
+  readonly lock: Semaphore.Semaphore
+  readonly accepted: Map<string, AcceptedSteer>
+  coreSessionID?: Session.ID
+  running: boolean
+  cancelled: boolean
+  terminal?: ACPTranslate.Terminal
 }
 
 export const make = Effect.fnUntraced(function* (input: {
@@ -92,6 +105,7 @@ export const make = Effect.fnUntraced(function* (input: {
   const scope = yield* Effect.scope
   const drainTimeout = yield* CancelDrainTimeout
   const turns = yield* FiberMap.make<string, PromptResponse, ACPError.Failure>()
+  const owners = new Map<string, Owner>()
   const backgrounds = new WeakMap<Attached, Background>()
   const listeners = new Set<Map<string, number>>()
   const seen = new WeakSet<object>()
@@ -100,6 +114,7 @@ export const make = Effect.fnUntraced(function* (input: {
     attached: Attached,
     ctx: ACPTranslate.TurnContext,
     state: Ref.Ref<ACPTranslate.TurnState>,
+    owner: Owner,
   ) {
     const previous = backgrounds.get(attached)
     if (previous) {
@@ -115,6 +130,7 @@ export const make = Effect.fnUntraced(function* (input: {
             ctx,
             state,
             subscription: turn.subscription,
+            owner,
             cancelled: yield* Deferred.make<void>(),
             background: turn,
           }
@@ -161,7 +177,7 @@ export const make = Effect.fnUntraced(function* (input: {
       Effect.forever,
       Effect.forkIn(subscriptionScope),
     )
-    return { ctx, state, subscription, cancelled: yield* Deferred.make<void>(), background: undefined }
+    return { ctx, state, subscription, owner, cancelled: yield* Deferred.make<void>(), background: undefined }
   })
 
   const take = (subscription: Subscription) =>
@@ -302,6 +318,66 @@ export const make = Effect.fnUntraced(function* (input: {
     yield* Deferred.succeed(ask.settled, undefined)
   })
 
+  const cancelUndelivered = (turn: Turn, pending: readonly AcceptedSteer[]) =>
+    Effect.forEach(
+      pending,
+      (accepted) =>
+        input.client.session.inbox.cancel({ sessionID: turn.ctx.sessionID, inboxID: accepted.id }).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("ACP steering cancellation was not confirmed; waiting for its inbox outcome", {
+              error,
+              inboxID: accepted.id,
+            }),
+          ),
+        ),
+      { discard: true },
+    )
+
+  const steeringEvent = Effect.fnUntraced(function* (
+    turn: Prompt,
+    event: OpenCodeEvent,
+    terminal: ACPTranslate.Terminal | undefined,
+  ) {
+    const plan = yield* turn.owner.lock.withPermits(1)(
+      Effect.sync(() => {
+        if (event.type === "session.inbox.delivered" && event.data.sessionID === turn.ctx.sessionID) {
+          if (event.data.inboxID === turn.ctx.start?.id) turn.owner.running = true
+          const accepted = turn.owner.accepted.get(event.data.inboxID)
+          if (accepted && accepted.state !== "delivered" && accepted.state !== "cancelled") {
+            accepted.state = "delivered"
+            turn.owner.running = true
+            turn.owner.terminal = undefined
+            Deferred.doneUnsafe(accepted.completion, Effect.succeed(ACPSteering.Injected))
+          }
+          return { terminal: undefined, cancel: [] as AcceptedSteer[] }
+        }
+        if (event.type === "session.inbox.cancelled" && event.data.sessionID === turn.ctx.sessionID) {
+          const accepted = turn.owner.accepted.get(event.data.inboxID)
+          if (accepted && accepted.state !== "delivered" && accepted.state !== "cancelled") {
+            accepted.state = "cancelled"
+            Deferred.doneUnsafe(accepted.completion, Effect.succeed(ACPSteering.PromptRequired))
+          }
+          const pending = [...turn.owner.accepted.values()].some(
+            (item) => item.state === "pending" || item.state === "cancelling",
+          )
+          const stored = pending ? undefined : turn.owner.terminal
+          if (stored) turn.owner.terminal = undefined
+          return { terminal: stored, cancel: [] as AcceptedSteer[] }
+        }
+        if (!terminal) return { terminal, cancel: [] as AcceptedSteer[] }
+        turn.owner.running = false
+        const pending = [...turn.owner.accepted.values()].filter((item) => item.state === "pending")
+        const cancelling = [...turn.owner.accepted.values()].some((item) => item.state === "cancelling")
+        if (!pending.length && !cancelling) return { terminal, cancel: [] as AcceptedSteer[] }
+        turn.owner.terminal = terminal
+        pending.forEach((item) => (item.state = "cancelling"))
+        return { terminal: undefined, cancel: pending }
+      }),
+    )
+    if (plan.cancel.length) yield* cancelUndelivered(turn, plan.cancel)
+    return plan.terminal
+  })
+
   const advance = Effect.fnUntraced(function* (turn: Turn, event: OpenCodeEvent) {
     // A script can move to the background while one of its permissions is still pending.
     if (event.type === "session.tool.success" && typeof event.data.metadata?.jobID === "string") {
@@ -358,14 +434,15 @@ export const make = Effect.fnUntraced(function* (input: {
         turn.background = undefined
       }
       const folded = yield* advance(turn, event)
-      if (!folded.terminal) continue
+      const terminal = yield* steeringEvent(turn, event, folded.terminal)
+      if (!terminal) continue
       // Keep reading settlements even when a foreground reply is queued behind a child's dialog.
       turn.background = yield* backgroundTurn(turn)
       while ([...turn.subscription.asks.values()].some((ask) => ask.promptID === turn.ctx.start?.id)) {
         const next = yield* take(turn.subscription)
         if (typeof next !== "string") yield* advance(turn.background, next)
       }
-      return folded.terminal
+      return terminal
     }
   })
 
@@ -540,9 +617,10 @@ export const make = Effect.fnUntraced(function* (input: {
   )
 
   // Only command submission, prompt execution and the last check in settle are interruptible, so a response follows.
-  const run = Effect.fn("cli.acp.turn.run")(function* (params: PromptRequest) {
+  const run = Effect.fn("cli.acp.turn.run")(function* (params: PromptRequest, owner: Owner) {
     const attached = yield* input.sessions.require(params.sessionId)
     yield* input.sessions.restoreMcp(attached)
+    yield* owner.lock.withPermits(1)(Effect.sync(() => (owner.coreSessionID = attached.id)))
     const prompt = yield* ACPPrompt.prepare(yield* input.catalog.get(attached.cwd), params.prompt)
     // Commands don't have a matching inbox delivery. Leave the existing consumer running.
     if (prompt.command && backgrounds.get(attached)?.active) {
@@ -567,6 +645,7 @@ export const make = Effect.fnUntraced(function* (input: {
           compaction: capabilities.compaction,
         },
         state,
+        owner,
       ),
       (turn) => execute(attached, prompt, turn),
       (turn, exit) => handoff(attached, turn, exit),
@@ -574,9 +653,51 @@ export const make = Effect.fnUntraced(function* (input: {
     return yield* settle(attached, yield* Ref.get(state), exit)
   })
 
+  const stopOwner = Effect.fnUntraced(function* (clientSessionID: string) {
+    const owner = owners.get(clientSessionID)
+    if (!owner) return
+    const pending = yield* owner.lock.withPermits(1)(
+      Effect.sync(() => {
+        owner.cancelled = true
+        owner.running = false
+        return [...owner.accepted.values()].filter(
+          (accepted) => accepted.state === "pending" || accepted.state === "cancelling",
+        )
+      }),
+    )
+    for (const accepted of pending) {
+      Deferred.doneUnsafe(
+        accepted.completion,
+        Effect.fail(
+          new ACPError.ServiceFailureError({
+            safeMessage: "The owning OpenCode prompt was cancelled",
+            service: "session",
+          }),
+        ),
+      )
+    }
+    if (!owner.coreSessionID) return
+    yield* Effect.forEach(
+      pending,
+      (accepted) =>
+        input.client.session.inbox
+          .cancel({ sessionID: owner.coreSessionID!, inboxID: accepted.id })
+          .pipe(
+            Effect.catchCause((cause) => Effect.logWarning("ACP steering cleanup failed during cancel", { cause })),
+          ),
+      { discard: true },
+    )
+  })
+
   return {
     prompt: Effect.fnUntraced(function* (params, signal) {
       // Synchronous and before setup, so concurrent prompts cannot both register and an early cancel still applies.
+      const owner: Owner = {
+        lock: Semaphore.makeUnsafe(1),
+        accepted: new Map(),
+        running: false,
+        cancelled: false,
+      }
       const turn = yield* Effect.withFiber((fiber) => {
         if (FiberMap.hasUnsafe(turns, params.sessionId)) {
           return Effect.fail(
@@ -586,39 +707,84 @@ export const make = Effect.fnUntraced(function* (input: {
             }),
           )
         }
-        const forked = Effect.runForkWith(fiber.context)(run(params), { uninterruptible: true })
+        owners.set(params.sessionId, owner)
+        const forked = Effect.runForkWith(fiber.context)(run(params, owner), { uninterruptible: true })
         FiberMap.setUnsafe(turns, params.sessionId, forked)
         return Effect.succeed(forked)
       })
       // A `$/cancel_request` for this prompt cancels its turn like `session/cancel`, rather than failing the request.
       yield* aborted(signal).pipe(Effect.andThen(Fiber.interrupt(turn)), Effect.forkChild)
-      return yield* Fiber.join(turn)
+      return yield* Fiber.join(turn).pipe(
+        Effect.ensuring(
+          owner.lock.withPermits(1)(
+            Effect.sync(() => {
+              if (owners.get(params.sessionId) === owner) owners.delete(params.sessionId)
+              owner.running = false
+              for (const accepted of owner.accepted.values()) {
+                if (accepted.state === "delivered" || accepted.state === "cancelled") continue
+                Deferred.doneUnsafe(
+                  accepted.completion,
+                  Effect.fail(
+                    new ACPError.ServiceFailureError({
+                      safeMessage: "The owning OpenCode prompt ended before steering settled",
+                      service: "session",
+                    }),
+                  ),
+                )
+              }
+            }),
+          ),
+        ),
+      )
     }),
-    steer: Effect.fn("cli.acp.turn.steer")(function* (params) {
+    steer: Effect.fnUntraced(function* (params) {
       const attached = yield* input.sessions.require(params.sessionId)
-      const active = yield* input.client.session.active().pipe(Effect.catch(ACPClient.classify))
-      if (!(attached.id in active)) return { outcome: "promptRequired", reason: "noRunningTurn" } as const
       const prompt = yield* ACPPrompt.prepare(yield* input.catalog.get(attached.cwd), params.prompt)
-      yield* submitSynthetic(attached, prompt)
-      // Without resume, a session that went idle after the check keeps the steer queued instead of starting a turn.
-      yield* input.client.session
-        .prompt({
-          sessionID: attached.id,
-          id: prompt.start.id,
-          text: prompt.text,
-          files: prompt.files,
-          ...(prompt.skills.length > 0 ? { skills: prompt.skills } : {}),
-          delivery: "steer",
-          resume: false,
-        })
-        .pipe(Effect.catch(ACPClient.classify))
-      return { outcome: "injected" } as const
+      const owner = owners.get(params.sessionId)
+      if (!owner) return ACPSteering.PromptRequired
+      const result: { readonly outcome: ACPSteering.Response } | { readonly completion: AcceptedSteer["completion"] } =
+        yield* owner.lock.withPermits(1)(
+          Effect.gen(function* () {
+            if (!owner.running || owner.cancelled || owner.terminal) return { outcome: ACPSteering.PromptRequired }
+            const completion = yield* Deferred.make<ACPSteering.Response, ACPError.Failure>()
+            const accepted: AcceptedSteer = { id: prompt.start.id, completion, state: "pending" }
+            owner.accepted.set(accepted.id, accepted)
+            const admitted = yield* Effect.exit(
+              submitSynthetic(attached, prompt).pipe(
+                Effect.andThen(
+                  input.client.session
+                    .prompt({
+                      sessionID: attached.id,
+                      id: accepted.id,
+                      text: prompt.text,
+                      files: prompt.files,
+                      ...(prompt.skills.length > 0 ? { skills: prompt.skills } : {}),
+                      delivery: "steer",
+                      resume: false,
+                    })
+                    .pipe(Effect.catch(ACPClient.classify)),
+                ),
+              ),
+            )
+            if (Exit.isFailure(admitted)) {
+              owner.accepted.delete(accepted.id)
+              return yield* Effect.failCause(admitted.cause)
+            }
+            return { completion }
+          }),
+        )
+      if ("completion" in result) return yield* Deferred.await(result.completion)
+      return result.outcome
     }),
     cancel: Effect.fnUntraced(function* (params) {
+      yield* stopOwner(params.sessionId)
       yield* FiberMap.remove(turns, params.sessionId)
     }),
     close: Effect.fn("cli.acp.turn.close")(function* (sessionID) {
-      if (FiberMap.hasUnsafe(turns, sessionID)) return yield* FiberMap.remove(turns, sessionID)
+      if (FiberMap.hasUnsafe(turns, sessionID)) {
+        yield* stopOwner(sessionID)
+        return yield* FiberMap.remove(turns, sessionID)
+      }
       yield* ACPClient.decodeSessionID(sessionID).pipe(
         Effect.flatMap((id) => input.client.session.interrupt({ sessionID: id })),
         Effect.catchTag(["ACPInvalidRequestError", "SessionNotFoundError"], () => Effect.void),
