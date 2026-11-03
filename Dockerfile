@@ -154,7 +154,18 @@ COPY src-tauri/vendor/pi-acp/src/ src-tauri/vendor/pi-acp/src/
 RUN node src-tauri/scripts/stage-pi-acp.mjs \
     --source-gitlink=a761e92415986453f4bd3b491f1b1d313dddedb2
 
-# Stage 4: Build Rust server binary + codeg-mcp companion + codeg-cli
+# Stage 4: Build the maintained OpenCode ACP adapter from official source
+FROM oven/bun:1.4.4 AS opencode-acp
+WORKDIR /app
+COPY src-tauri/scripts/acp-adapter-versions.mjs \
+     src-tauri/scripts/stage-opencode-acp.mjs \
+     src-tauri/scripts/
+COPY src-tauri/crates/codeg-core/src/acp/registry.rs src-tauri/crates/codeg-core/src/acp/registry.rs
+COPY src-tauri/vendor/opencode-acp/ src-tauri/vendor/opencode-acp/
+RUN bun src-tauri/scripts/stage-opencode-acp.mjs \
+    --source-gitlink=e9261d7c7897f3c58490ed9c47bc493850375348
+
+# Stage 5: Build Rust server binary + codeg-mcp companion + codeg-cli
 FROM rust:slim-bookworm AS backend
 RUN apt-get update && apt-get install -y pkg-config libssl-dev && rm -rf /var/lib/apt/lists/*
 WORKDIR /app/src-tauri
@@ -168,7 +179,7 @@ COPY src-tauri/ ./
 RUN cargo build --release --no-default-features --features server-bin --bin codeg-server \
  && cargo build --release -p codeg-mcp -p codeg-cli
 
-# Stage 3: voice input's speech engine (C++, so cmake and a C++ compiler; the
+# Stage 6: voice input's speech engine (C++, so cmake and a C++ compiler; the
 # script is node). For the CPU only: without the GPU backend it needs no
 # Vulkan SDK here. It comes with a library for each generation of processors
 # and picks one when it starts, so the image runs on any machine, whatever
@@ -179,7 +190,7 @@ WORKDIR /app/src-tauri
 COPY src-tauri/ ./
 RUN node scripts/build-speech.mjs --no-vulkan --out /out/codeg-speech
 
-# Stage 4: Runtime
+# Stage 7: Runtime
 FROM node:24-bookworm-slim
 RUN apt-get update && apt-get install -y \
     libsqlite3-0 \
@@ -208,6 +219,7 @@ COPY --from=backend /app/src-tauri/target/release/codeg-cli /usr/local/bin/codeg
 COPY --from=speech /out/codeg-speech /usr/local/bin/codeg-speech
 COPY --from=codex-acp /app/src-tauri/build/staging/codex-acp /opt/codeg/codex-acp
 COPY --from=pi-acp /app/src-tauri/build/staging/pi-acp /opt/codeg/pi-acp
+COPY --from=opencode-acp /app/src-tauri/build/staging/opencode-acp /opt/codeg/opencode-acp
 COPY --from=frontend /app/out /app/web
 
 ENV CODEG_STATIC_DIR=/app/web
