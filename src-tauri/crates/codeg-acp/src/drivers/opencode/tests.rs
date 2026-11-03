@@ -448,6 +448,17 @@ impl Play {
         ItemId::new(format!("s0:opencode:{}:{message}", self.session()))
     }
 
+    fn send_steer(&self) -> JoinHandle<Result<SteerOutcome, DriverError>> {
+        let driver = Arc::clone(&self.driver);
+        tokio::spawn(async move {
+            driver
+                .steering()
+                .unwrap()
+                .steer(FENCE, dispatch("b", "t1", "more"))
+                .await
+        })
+    }
+
     async fn steer(&self, op_id: &str, text: &str) -> Result<SteerOutcome, DriverError> {
         let steering = self.driver.steering().unwrap();
         steering.steer(FENCE, dispatch(op_id, "t1", text)).await
@@ -1377,11 +1388,16 @@ async fn a_steer_joins_the_turn_and_needs_one() {
     play.enqueued(&id, "hello");
     play.starts();
     play.delivered(&id);
-    assert_eq!(steering.await.unwrap().unwrap(), SteerOutcome::Injected);
     assert_eq!(sending.await.unwrap(), DispatchOutcome::Accepted);
 
     let steer = play.api().called("prompt", 2).await["prompt"]["id"].clone();
+    assert_eq!(
+        play.api().called("prompt", 2).await["prompt"]["resume"],
+        false
+    );
+    assert!(!steering.is_finished(), "enqueued is not delivered");
     play.delivered(steer.as_str().unwrap());
+    assert_eq!(steering.await.unwrap().unwrap(), SteerOutcome::Injected);
     play.read().await;
     let consumed = FakeTurnCall::SteerConsumed("b".to_owned());
     assert_eq!(play.host.log().turns.last(), Some(&consumed));
@@ -1393,30 +1409,27 @@ async fn a_steer_joins_the_turn_and_needs_one() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_steer_that_comes_too_late_is_a_turn_of_the_agents_and_not_of_the_old_one() {
+async fn late_steer_waits_for_its_own_cancellation_and_never_starts_a_turn() {
     let play = Play::opened().await;
     play.run("a", "t1").await;
-    assert_eq!(play.steer("b", "more").await.unwrap(), SteerOutcome::Injected);
-    let steer = play.api().called("prompt", 2).await["prompt"]["id"].clone();
-    let steer = steer.as_str().unwrap();
-    play.enqueued(steer, "more");
+    let steering = play.send_steer();
+    let prompt = play.api().called("prompt", 2).await["prompt"].clone();
+    let id = prompt["id"].as_str().unwrap();
+    play.enqueued(id, "more");
     play.succeeds();
-    play.starts();
-    play.delivered(steer);
-    play.succeeds();
+    play.api().called("cancel_inbox", 1).await;
+    play.cancelled("unrelated");
     play.read().await;
-
-    let turns = play.host.log().turns;
-    let agents = FakeTurnCall::AgentTurnStarted(turn("agent-turn-1"));
-    let consumed = FakeTurnCall::SteerConsumed("b".to_owned());
-    assert_eq!(turns[1..3], [agents, consumed]);
+    assert!(!steering.is_finished());
+    play.cancelled(id);
     assert_eq!(
-        play.ends(),
-        [ended("t1", StopReason::EndTurn), ended("agent-turn-1", StopReason::EndTurn)]
+        steering.await.unwrap().unwrap(),
+        SteerOutcome::PromptRequired
     );
+    assert_eq!(play.ends(), [ended("t1", StopReason::EndTurn)]);
 }
 
-// -- stopping
+// -- cancelling
 
 #[tokio::test(start_paused = true)]
 async fn a_stop_ends_the_turn_with_its_execution() {
@@ -1535,7 +1548,7 @@ async fn a_message_the_agent_has_isnt_tried_again_and_is_stopped_with_its_turn()
 /// out at first: its id, and the stop.
 async fn a_steer_stopped(play: &Play) -> (String, JoinHandle<Result<(), DriverError>>) {
     play.run("a", "t1").await;
-    assert_eq!(play.steer("b", "more").await.unwrap(), SteerOutcome::Injected);
+    let _steering = play.send_steer();
     let steer = play.api().called("prompt", 2).await["prompt"]["id"].clone();
     let steer = steer.as_str().unwrap().to_owned();
     play.enqueued(&steer, "more");

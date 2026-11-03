@@ -563,6 +563,8 @@ pub struct SkillAttachment {
 /// The body of `POST /api/session/:id/prompt`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PromptInput {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resume: Option<bool>,
     /// [`new_message_id`]; the same one when it is sent again.
     pub id: String,
     pub text: String,
@@ -2535,6 +2537,7 @@ mod tests {
     #[test]
     fn what_is_sent_has_the_routes_names_and_leaves_out_what_is_not_set() {
         let prompt = PromptInput {
+            resume: None,
             id: "msg_0001".to_owned(),
             text: "hello".to_owned(),
             files: vec![FileAttachment {

@@ -20,13 +20,13 @@ use codeg_protocol::agent::{
 };
 
 use super::client::{ApiError, ApiResult, ErrorTag};
-use super::commands::{asked, slash, Asked, COMPACT};
+use super::commands::{asked, Asked};
 use super::limits::api_failure;
 use super::open::{failed, request_failure};
 use super::session::{
     claim_of, transport_failure, turn_effects, Effect, State, Task, EVENT_WAIT,
 };
-use super::turn::{self, Op, OpKind, Stage};
+use super::turn::{Op, OpKind, Stage};
 use super::types::{new_message_id, CommandInput, Delivery, InboxKind, PromptInput};
 use super::{goal, one_shot, prompt, Live};
 use crate::driver::{Dispatch, DriverError, OneShot};
@@ -85,6 +85,7 @@ impl Live {
         });
         let message = prompt::message(&input).await;
         self.mount().await;
+        let delivery = self.steering.lock().await;
         if let Err(error) = self.make_way().await {
             return self.refuse(&op_id, failure_of(error));
         }
@@ -102,10 +103,12 @@ impl Live {
             let why = "The message was stopped before it was sent";
             return self.refuse(&op_id, Failure::new(FailureClass::Request, why));
         }
+        drop(delivery);
         let api = shared.api.as_ref();
         let sent = match asked {
             Asked::Message { skills } => {
                 let prompt = PromptInput {
+                    resume: None,
                     id,
                     text: message.text,
                     files: message.files,
@@ -286,36 +289,126 @@ impl Live {
     /// Send `dispatch` into the turn that runs.
     pub(super) async fn steer(&self, dispatch: Dispatch) -> Result<SteerOutcome, DriverError> {
         let shared = &self.shared;
-        let is_free = |state: &State| !state.turns.is_sending();
-        shared.wait_until(PROMPT_WAIT, is_free).await;
-        let joins = {
-            let state = shared.lock();
-            state.turns.is_busy() && !state.one_shot
-        };
-        // A compaction is a turn of its own.
-        let typed = prompt::typed(&dispatch.input);
-        if !joins || slash(&typed).is_some_and(|(name, _)| name == COMPACT) {
+        let Dispatch { op_id, turn, input } = dispatch;
+        shared
+            .wait_until(PROMPT_WAIT, |state| !state.turns.awaits_prompt(&turn))
+            .await;
+        if !shared.lock().turns.owns_prompt(&turn) {
             return Ok(SteerOutcome::PromptRequired);
         }
-        let op_id = dispatch.op_id.clone();
-        match self.send(dispatch, OpKind::Steer).await {
-            DispatchOutcome::Accepted | DispatchOutcome::Admitted => Ok(SteerOutcome::Injected),
-            DispatchOutcome::Handled => {
-                let consumed = turn::Effect::SteerConsumed(op_id);
-                shared.update(|_| vec![Effect::Turn(consumed)]);
-                Ok(SteerOutcome::Injected)
+        let message = prompt::message(&input).await;
+        let skills = {
+            let state = shared.lock();
+            match asked(&message.text, &state.commands, &state.skills) {
+                Asked::Message { skills } => skills,
+                Asked::Command { .. } | Asked::Compact => return Ok(SteerOutcome::PromptRequired),
             }
-            DispatchOutcome::Rejected { failure } => Err(DriverError::failed(failure)),
-            _ => {
-                let why = "OpenCode did not say whether it has the message";
-                Err(DriverError::failed(transport_failure(why)))
+        };
+        let prompt = PromptInput {
+            id: new_message_id(),
+            resume: Some(false),
+            text: message.text,
+            files: message.files,
+            skills,
+            metadata: None,
+            delivery: Delivery::Steer,
+        };
+        let id = &prompt.id;
+        let session = shared.session();
+        let _delivery = self.steering.lock().await;
+        let mut sending = false;
+        shared.update(|state| {
+            if !state.one_shot
+                && !state.closing
+                && state.session == session
+                && state.turns.owns_prompt(&turn)
+            {
+                let op = Op::new(&op_id, &turn, OpKind::Steer, Some(id.clone()));
+                state.projector.claim(id, claim_of(&op));
+                state.turns.add(op);
+                sending = state.turns.send(&op_id);
             }
+            Vec::new()
+        });
+        if !sending {
+            return Ok(SteerOutcome::PromptRequired);
         }
+        let settled = |state: &State| !state.turns.is_open(&op_id);
+        let posted = tokio::select! {
+            biased;
+            answer = shared.api.prompt(&session, &prompt) => Some(answer),
+            _ = shared.wait_until(Duration::MAX, settled) => None,
+        };
+        match posted {
+            Some(Ok(item)) if item.id == *id => {
+                shared.update(|state| turn_effects(state.turns.waits(&op_id, id)).collect());
+            }
+            Some(Err(error)) if error.did_nothing() && shared.lock().turns.is_open(&op_id) => {
+                shared.update(|state| {
+                    state.turns.forget(&op_id);
+                    Vec::new()
+                });
+                return Err(DriverError::failed(api_failure(&error)));
+            }
+            Some(Err(error)) => lost(&error),
+            _ => {}
+        }
+        // A POST acknowledges only queueing. Keep the op until its own receipt,
+        // even when the turn ends or an interrupt overtakes the POST.
+        shared
+            .wait_until(Duration::MAX, |state| {
+                settled(state) || !state.turns.owns_prompt(&turn)
+            })
+            .await;
+        let pending = {
+            let state = shared.lock();
+            state.turns.is_open(&op_id) && state.turns.op(&op_id).is_some_and(|op| !op.stopped)
+        };
+        if pending {
+            let _ = shared.api.cancel_inbox(&session, id).await;
+            shared.read_so_far().await;
+            shared.wait_until(EVENT_WAIT, settled).await;
+        } else if !settled(&shared.lock()) {
+            // The stop path owns the withdrawal.
+            shared.wait_until(EVENT_WAIT, settled).await;
+        }
+        let confirmed = |state: &State| {
+            let op = state.turns.op(&op_id)?;
+            if matches!(op.stage, Stage::Delivered | Stage::Over) {
+                Some(SteerOutcome::Injected)
+            } else {
+                op.cancelled.then_some(SteerOutcome::PromptRequired)
+            }
+        };
+        // A successful DELETE alone proves nothing. A persisted message does.
+        let mut result = confirmed(&shared.lock());
+        if result.is_none()
+            && shared
+                .sent_so_far()
+                .await
+                .is_ok_and(|(_, rows)| rows.iter().any(|row| row.id == *id))
+        {
+            result = Some(SteerOutcome::Injected);
+        }
+        shared.update(|state| {
+            result = result.or_else(|| confirmed(state));
+            if state.turns.op(&op_id).is_some_and(|op| op.stopped) {
+                state.turns.returned(&op_id);
+            } else {
+                if result.is_none() && state.session == session {
+                    state.hold_back(id);
+                }
+                state.turns.forget(&op_id);
+            }
+            Vec::new()
+        });
+        result.ok_or_else(|| {
+            DriverError::failed(transport_failure(
+                "OpenCode did not confirm whether the steer was delivered",
+            ))
+        })
     }
 
-    /// Have the paused goal go on. OpenCode refuses that of any other, and sends
-    /// itself a message for it: nothing that was stopped goes with that one, and
-    /// a stop takes it back. The turn that starts for it is the agent's own.
     pub(super) async fn resume_goal(&self) -> Result<(), DriverError> {
         let op_id = new_message_id();
         self.shared.update(|state| {

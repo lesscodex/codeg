@@ -202,6 +202,8 @@ pub struct OpenCodeDriver {
 /// A session and the server that runs it.
 struct Live {
     shared: Arc<Shared>,
+    /// A following prompt must not wake a steer still being reconciled.
+    steering: tokio::sync::Mutex<()>,
     /// How it was opened.
     open: OpenSession,
     /// The one provider the launch may use.

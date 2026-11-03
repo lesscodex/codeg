@@ -462,6 +462,7 @@ fn run(
     tokio::spawn(run_actor(Arc::clone(&shared), inbound, ended_tx));
     let live = Live {
         shared,
+        steering: tokio::sync::Mutex::default(),
         open,
         limit,
         mounted: tokio::sync::Mutex::default(),

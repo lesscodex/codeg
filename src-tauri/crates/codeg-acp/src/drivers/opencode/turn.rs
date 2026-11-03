@@ -16,9 +16,8 @@
 //! - **A goal that is resumed** goes on with a message OpenCode sends itself.
 //!   That has an op like any other ([`OpKind::Resume`]), so that a stop takes it
 //!   back; the execution it starts is a turn the agent started.
-//! - **A steer that comes too late** starts an execution of its own: nothing is
-//!   lost, and that execution is a turn the agent started. The turn the steer
-//!   was meant for is over, and isn't told to end again.
+//! - **Steers** use `resume: false`. A delivery that races a stop may join
+//!   an execution the agent started, but cannot have started it.
 //! - **Stop.** Whatever `interrupt` answers, every message of Codeg's that
 //!   isn't delivered yet is taken out of the inbox. The turn is over when the
 //!   execution's end arrives, or the session turns out to be idle; the answer
@@ -86,6 +85,7 @@ pub struct Op {
     pub stage: Stage,
     /// The user stopped it before the agent had it.
     pub stopped: bool,
+    pub cancelled: bool,
     /// The call that sends it has returned: nobody asks for it any more once it
     /// is settled.
     returned: bool,
@@ -116,6 +116,7 @@ impl Op {
             message_id: None,
             stage: Stage::Preparing,
             stopped: false,
+            cancelled: false,
             returned: false,
             admitted: false,
         }
@@ -128,6 +129,10 @@ impl Op {
 
     fn is(&self, message_id: &str) -> bool {
         self.message_id.as_deref() == Some(message_id)
+    }
+
+    fn can_start_execution(&self) -> bool {
+        self.kind != OpKind::Steer
     }
 
     /// The user stopped it, and it may still come in: the call that sends it
@@ -214,6 +219,32 @@ impl Turns {
     fn has_taken(&self, message_id: &str) -> bool {
         let taken = |execution: &Execution| execution.taken.iter().any(|id| id == message_id);
         self.execution.as_ref().is_some_and(taken)
+    }
+
+    /// Only the execution that actually received this prompt may take its steers.
+    pub fn owns_prompt(&self, turn: &TurnRef) -> bool {
+        !self.is_stopped()
+            && self.current() == Some(turn)
+            && self.ops.iter().any(|op| {
+                op.kind == OpKind::Prompt
+                    && op.turn.as_ref() == Some(turn)
+                    && op.stage == Stage::Delivered
+            })
+    }
+
+    pub fn awaits_prompt(&self, turn: &TurnRef) -> bool {
+        self.prompts()
+            .any(|op| !op.stopped && op.turn.as_ref() == Some(turn))
+    }
+
+    pub fn confirm_cancellation(&mut self, id: &str) {
+        for op in self
+            .ops
+            .iter_mut()
+            .filter(|op| op.is(id) && op.kind == OpKind::Steer)
+        {
+            op.cancelled = true;
+        }
     }
 
     /// The prompts the agent hasn't.
@@ -331,7 +362,9 @@ impl Turns {
     /// prompt's, one that was stopped included: the agent started it.
     pub fn needs_turn(&self) -> bool {
         let nobodys = self.execution.as_ref().is_some_and(|run| run.turns.is_empty());
-        nobodys && !self.prompts().any(|op| !op.stopped) && !self.ops.iter().any(Op::is_late)
+        nobodys
+            && !self.prompts().any(|op| !op.stopped)
+            && !self.ops.iter().any(|op| op.is_late() && op.can_start_execution())
     }
 
     /// The execution that runs is the turn `turn`, which the agent started.
@@ -359,7 +392,7 @@ impl Turns {
                 continue;
             }
             // It came in behind the stop: what it started is stopped, too.
-            execution.stopped |= op.stopped && begins;
+            execution.stopped |= op.stopped && begins && op.can_start_execution();
             if !op.is_open() {
                 continue;
             }
@@ -737,6 +770,30 @@ mod tests {
         turns.adopt(turn("agent"));
         assert_eq!(turns.delivered("msg_b"), [consumed("b")]);
         assert!(!turns.is_stopping() && !turns.began_stopped("msg_b"));
+        assert_eq!(done(&mut turns), [over("agent", StopReason::EndTurn)]);
+    }
+
+    #[test]
+    fn a_stopped_steer_awaiting_its_receipt_cannot_start_or_stop_the_next_execution() {
+        let mut turns = Turns::default();
+        waiting(&mut turns, "a", "t1", OpKind::Prompt);
+        turns.started();
+        turns.delivered("msg_a");
+        turns.add(Op::new("b", &turn("t1"), OpKind::Steer, Some("msg_b".to_owned())));
+        assert!(turns.send("b"));
+        turns.waits("b", "msg_b");
+        turns.stop();
+        assert_eq!(done(&mut turns), [over("t1", StopReason::Cancelled)]);
+        assert_eq!(turns.stopped(), ["msg_b"]);
+
+        turns.started();
+        assert!(turns.needs_turn());
+        // Even before the host assigns its turn, this delivery cannot own it.
+        assert_eq!(turns.delivered("msg_b"), [consumed("b")]);
+        assert!(!turns.is_stopping());
+        assert!(!turns.began_stopped("msg_b"));
+        turns.adopt(turn("agent"));
+        assert_eq!(turns.returned("b"), DispatchOutcome::Accepted);
         assert_eq!(done(&mut turns), [over("agent", StopReason::EndTurn)]);
     }
 

@@ -1201,6 +1201,7 @@ mod tests {
 
     fn hello() -> PromptInput {
         PromptInput {
+            resume: None,
             id: "msg_1".to_owned(),
             text: "hello".to_owned(),
             files: Vec::new(),

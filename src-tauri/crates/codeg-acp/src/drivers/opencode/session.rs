@@ -390,6 +390,12 @@ impl State {
     }
 
     /// The messages the user stopped that may be in the inbox.
+    pub(super) fn hold_back(&mut self, id: &str) {
+        if !self.unwanted.iter().any(|pending| pending == id) {
+            self.unwanted.push(id.to_owned());
+        }
+    }
+
     fn to_take_out(&self) -> Vec<String> {
         let mut ids = self.turns.stopped();
         ids.extend(self.unwanted.iter().cloned());
@@ -426,7 +432,10 @@ impl State {
                     effects.extend(events(self.goal.message(is_users, &item.payload, turn)));
                 }
             }
-            EventBody::InboxCancelled(item) => effects.extend(self.withdrawn(&item.inbox_id)),
+            EventBody::InboxCancelled(item) => {
+                self.turns.confirm_cancellation(&item.inbox_id);
+                effects.extend(self.withdrawn(&item.inbox_id));
+            }
             EventBody::ExecutionSucceeded => {
                 if self.step.finish.is_some() {
                     effects.extend(self.step.model.clone().map(Effect::LimitsOver));
