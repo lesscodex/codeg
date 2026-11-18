@@ -136,6 +136,7 @@ pub enum AppErrorCode {
     DependencyMissing,
     NetworkError,
     AuthenticationFailed,
+    RemoteAuthenticationFailed,
     DatabaseError,
     IoError,
     ExternalCommandFailed,
@@ -257,6 +258,10 @@ impl AppCommandError {
         Self::new(AppErrorCode::AuthenticationFailed, message)
     }
 
+    pub fn remote_authentication_failed(message: impl Into<String>) -> Self {
+        Self::new(AppErrorCode::RemoteAuthenticationFailed, message)
+    }
+
     pub fn database_error(message: impl Into<String>) -> Self {
         Self::new(AppErrorCode::DatabaseError, message)
     }
@@ -320,6 +325,7 @@ fn status_for_app_error_code(code: AppErrorCode) -> StatusCode {
         | AppErrorCode::SourceNotSwitched
         | AppErrorCode::SourceBusy => StatusCode::CONFLICT,
         AppErrorCode::PermissionDenied => StatusCode::FORBIDDEN,
+        AppErrorCode::RemoteAuthenticationFailed => StatusCode::UNAUTHORIZED,
         AppErrorCode::ConfigurationMissing
         | AppErrorCode::ConfigurationInvalid
         | AppErrorCode::DependencyMissing
@@ -513,4 +519,12 @@ mod tests {
             assert_eq!(status_for_app_error_code(code), StatusCode::CONFLICT);
         }
     }
+    #[test]
+    fn remote_workspace_authentication_failures_are_unauthorized() {
+        assert_eq!(
+            status_for_app_error_code(AppErrorCode::RemoteAuthenticationFailed),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
 }
