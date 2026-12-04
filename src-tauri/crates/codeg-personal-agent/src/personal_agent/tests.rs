@@ -1381,7 +1381,7 @@ async fn a_refused_move_leaves_the_projects_git_unguarded() {
             .unwrap()
     };
     git(&["config", "--local", "--unset", "core.hooksPath"]);
-    std::fs::remove_file(target.join(".git/hooks/reference-transaction")).unwrap();
+    assert!(!target.join(".git/hooks/reference-transaction").exists());
     crate::db::service::folder_service::add_folder(&engine.db.conn, &target.to_string_lossy())
         .await
         .unwrap();
