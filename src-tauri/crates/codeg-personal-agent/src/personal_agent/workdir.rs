@@ -1216,11 +1216,13 @@ const BRANCH: &str = "main";
 /// The repository setting naming the branch codeg commits to.
 const BRANCH_KEY: &str = "codeg.branch";
 
+/* Local customization: disable the reference-transaction hook.
 /// Where the guard's hook lives, as the repository's own `core.hooksPath`
 /// (relative: git runs hooks from the top of the working tree, and the path
 /// survives the directory being moved). The repository's setting outranks a
 /// global one (husky's, say), so a global hooks folder cannot unseat it.
 const HOOKS_DIR: &str = ".git/hooks";
+*/
 
 /// The repository's own folder: `.git`, or where a `.git` file points (a
 /// checkout made with `--separate-git-dir`).
@@ -1237,6 +1239,7 @@ async fn git_dir(path: &Path) -> Option<PathBuf> {
     (!dir.is_empty()).then(|| PathBuf::from(dir))
 }
 
+/*
 /// The guard: every change of a branch or any other ref fails, in the phase
 /// before it is made — an assistant's commit (with `-a`, `--no-verify` or
 /// `--amend`), its reset to another commit, a branch, a stash, an
@@ -1249,19 +1252,9 @@ const HOOK_SCRIPT: &str = "#!/bin/sh
 echo \"codeg: commits in this directory are made by codeg at the end of each turn, and the owner sees them on a memory card; just edit the files\" >&2
 exit 1
 ";
+*/
 
-/// Put the guard in place in `path`'s repository when any of it is
-/// missing: the hook, the repository's `core.hooksPath` pointing at it, and
-/// [`BRANCH_KEY`] — for a directory that has none (one made before this, or
-/// by an older git on its own default branch), the branch HEAD is on now,
-/// when that branch has commits. Best-effort, as every write of the
-/// history: a directory whose guard cannot be written still works as it
-/// did without one.
-///
-/// Only for a directory that is an assistant's: a new one gets it as it is
-/// made; one already there gets it when its session starts, once codeg has
-/// taken it as the assistant's — never one a move was refused, which may be
-/// an ordinary project of the owner's.
+/// Record the assistant's history branch without installing a Git hook.
 pub async fn ensure_guard(path: &Path) {
     let Some(repo) = git_dir(path).await else {
         return;
@@ -1276,6 +1269,7 @@ pub async fn ensure_guard(path: &Path) {
         );
         return;
     }
+    /* Local customization: leave Git hooks under owner control.
     // `.git/hooks` relative, as git runs hooks from the top of the working
     // tree; a repository elsewhere by its own path.
     let (hooks, setting) = if repo == path.join(".git") {
@@ -1303,6 +1297,7 @@ pub async fn ensure_guard(path: &Path) {
             }
         }
     }
+    */
     let local = |key: &'static str| async move {
         git(path, &["config", "--local", "--get", key])
             .await
@@ -1310,11 +1305,13 @@ pub async fn ensure_guard(path: &Path) {
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .filter(|v| !v.is_empty())
     };
+    /*
     if local("core.hooksPath").await.as_deref() != Some(setting.as_str()) {
         if let Err(e) = git(path, &["config", "--local", "core.hooksPath", &setting]).await {
             tracing::warn!(target: "codeg_lib::personal_agent::workdir", "[personal_agent] the workdir's commit guard could not be set: {e}");
         }
     }
+    */
     if local(BRANCH_KEY).await.is_none() {
         let on = match git(path, &["symbolic-ref", "-q", "HEAD"]).await {
             Ok(o) => String::from_utf8_lossy(&o.stdout).trim().to_string(),
@@ -5797,7 +5794,7 @@ mod tests {
         );
     }
 
-    // ── only codeg moves the history ────────────────────────────────────────
+    // ── working-directory history ──────────────────────────────────────────
 
     /// git as an assistant runs it in its working directory: none of codeg's
     /// flags, and a global setup of its own — a global hooks folder (husky's,
@@ -5863,12 +5860,9 @@ mod tests {
             .collect()
     }
 
-    /// A new directory's history is guarded from the start: its first commit
-    /// has no parent and holds every template, it is on `main`, recorded as
-    /// codeg's branch, and the repository's own `core.hooksPath` points at
-    /// the hook.
+    /// Initialization keeps branch tracking and memory diffs without a hook.
     #[tokio::test]
-    async fn a_new_directorys_history_starts_on_main_guarded() {
+    async fn a_new_directorys_history_starts_on_main_without_a_guard() {
         let (_tmp, dir) = memory_repo().await;
         let first = head_of(&dir).await;
         assert!(parents_of(&dir, &first).await.is_empty());
@@ -5878,14 +5872,8 @@ mod tests {
         }
         assert_eq!(out(&dir, &["symbolic-ref", "HEAD"]).await, "refs/heads/main");
         assert_eq!(out(&dir, &["config", "--local", BRANCH_KEY]).await, "main");
-        assert_eq!(out(&dir, &["config", "--local", "core.hooksPath"]).await, HOOKS_DIR);
-        let hook = dir.join(HOOKS_DIR).join("reference-transaction");
-        assert_eq!(std::fs::read_to_string(&hook).unwrap(), HOOK_SCRIPT);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&hook).unwrap().permissions().mode() & 0o111, 0o111);
-        }
+        assert!(git(&dir, &["config", "--local", "--get", "core.hooksPath"]).await.is_err());
+        assert!(!dir.join(".git/hooks/reference-transaction").exists());
         // The next change is a commit on top of it, with its card.
         std::fs::write(dir.join(SOUL_FILE), "# Persona\nI ship the releases.\n").unwrap();
         let rev = commit(&dir, "turn").await.unwrap();
@@ -5895,42 +5883,20 @@ mod tests {
         assert!(diff.contains("+I ship the releases."), "{diff}");
     }
 
-    /// Whatever an assistant tries, with a global hooks folder of its own,
-    /// it cannot move the history: every commit, amend, reset to another
-    /// commit, branch, stash and `update-ref` fails and HEAD stays — while
-    /// what it wrote is still there for the turn's commit, its memory card
-    /// and the undo.
+    /// Direct Git commits remain available; later turn changes still get a card and undo.
     #[tokio::test]
-    async fn an_assistant_cannot_commit_and_its_changes_still_reach_the_card() {
+    async fn direct_commits_are_allowed_and_turn_changes_still_reach_the_card() {
         let (_tmp, dir) = memory_repo().await;
         let agent = AgentGit::new();
         std::fs::write(dir.join("NOTES.md"), "one\n").unwrap();
-        let base = commit(&dir, "turn 0").await.unwrap();
-        std::fs::write(dir.join(SOUL_FILE), "# Persona\nI answer to nobody.\n").unwrap();
-        assert!(agent.run(&dir, &["add", "-A"]).0, "adding still works");
-        for args in [
-            &["commit", "-qm", "mine"][..],
-            &["commit", "-qam", "mine"],
-            &["commit", "-q", "--no-verify", "-am", "mine"],
-            &["commit", "-q", "--amend", "-m", "mine"],
-            &["reset", "--hard", "HEAD~1"],
-            &["checkout", "-q", "-b", "elsewhere"],
-            &["branch", "elsewhere"],
-            &["tag", "mine"],
-            &["stash"],
-            &["update-ref", "refs/heads/main", "HEAD~1"],
-        ] {
-            let (ok, said) = agent.run(&dir, args);
-            assert!(!ok, "{args:?} got through: {said}");
-            assert_eq!(head_of(&dir).await, base, "{args:?}");
-        }
-        let (_, said) = agent.run(&dir, &["commit", "-qam", "mine"]);
-        assert!(said.contains("made by codeg at the end of each turn"), "{said}");
-        // `reset --hard` rewrote the tree before it failed; the persona is
-        // written again, as the assistant would.
+        let (ok, said) = agent.run(&dir, &["add", "-A"]);
+        assert!(ok, "{said}");
+        let (ok, said) = agent.run(&dir, &["commit", "-qm", "mine"]);
+        assert!(ok, "{said}");
+        let base = head_of(&dir).await;
         std::fs::write(dir.join(SOUL_FILE), "# Persona\nI answer to nobody.\n").unwrap();
         let rev = commit(&dir, "turn").await.expect("the turn's commit");
-        assert_eq!(parents_of(&dir, &rev).await, vec![base.clone()]);
+        assert_eq!(parents_of(&dir, &rev).await, vec![base]);
         let files = memory_changes(&dir, &rev).await;
         assert_eq!(shape(&files), vec![("SOUL.md", "modified", "soul", "SOUL.md")]);
         undo_memory(&dir, &rev, &files, "owner: undo").await.unwrap();
@@ -5938,19 +5904,22 @@ mod tests {
         assert!(out(&dir, &["status", "--porcelain"]).await.is_empty());
     }
 
-    /// A guard taken away is put back the next time the directory is opened.
+    /// Reopening records the branch but neither installs hooks nor replaces owner settings.
     #[tokio::test]
-    async fn a_guard_taken_away_is_put_back() {
+    async fn reopening_preserves_owner_hooks_without_installing_a_guard() {
         let (_tmp, dir) = memory_repo().await;
-        let agent = AgentGit::new();
-        std::fs::remove_file(dir.join(HOOKS_DIR).join("reference-transaction")).unwrap();
-        out(&dir, &["config", "--local", "--unset", "core.hooksPath"]).await;
+        let hooks = dir.join("owner-hooks");
+        std::fs::create_dir_all(&hooks).unwrap();
+        let setting = hooks.to_string_lossy().replace('\\', "/");
+        out(&dir, &["config", "--local", "core.hooksPath", &setting]).await;
         out(&dir, &["config", "--local", "--unset", BRANCH_KEY]).await;
-        ensure_guard(&dir).await;
-        assert_eq!(out(&dir, &["config", "--local", BRANCH_KEY]).await, "main");
-        std::fs::write(dir.join("NOTES.md"), "x\n").unwrap();
-        let (ok, said) = agent.run(&dir, &["commit", "-qam", "mine"]);
-        assert!(!ok, "{said}");
+        for _ in 0..2 {
+            ensure_guard(&dir).await;
+            assert_eq!(out(&dir, &["config", "--local", BRANCH_KEY]).await, "main");
+            assert_eq!(out(&dir, &["config", "--local", "core.hooksPath"]).await, setting);
+            assert!(!dir.join(".git/hooks/reference-transaction").exists());
+            assert!(!hooks.join("reference-transaction").exists());
+        }
     }
 
     /// HEAD moved off codeg's branch the ways an older git still lets
@@ -6137,10 +6106,10 @@ mod tests {
     }
 
     /// A checkout whose `.git` is a file pointing at the repository
-    /// elsewhere: guarded there, and every commit — the turn's, the
+    /// elsewhere: no guard there, and every commit — the turn's, the
     /// owner's own — made as in any other.
     #[tokio::test]
-    async fn a_checkout_with_its_repository_elsewhere_is_guarded_and_committed() {
+    async fn a_checkout_with_its_repository_elsewhere_is_unguarded_and_committed() {
         let tmp = tempfile::tempdir().unwrap();
         let (dir, repo) = (tmp.path().join("pa"), tmp.path().join("repo.git"));
         let made = std::process::Command::new("git")
@@ -6155,12 +6124,14 @@ mod tests {
         let first = commit(&dir, "init").await.expect("the first commit");
         assert!(parents_of(&dir, &first).await.is_empty());
         ensure_guard(&dir).await;
-        assert!(repo.join("hooks/reference-transaction").is_file());
+        assert!(!repo.join("hooks/reference-transaction").exists());
+        assert!(git(&dir, &["config", "--local", "--get", "core.hooksPath"]).await.is_err());
         assert_eq!(out(&dir, &["config", "--local", BRANCH_KEY]).await, "main");
         let agent = AgentGit::new();
         std::fs::write(dir.join(SOUL_FILE), "# Persona\nMine.\n").unwrap();
         let (ok, said) = agent.run(&dir, &["commit", "-qam", "mine"]);
-        assert!(!ok, "{said}");
+        assert!(ok, "{said}");
+        std::fs::write(dir.join(SOUL_FILE), "# Persona\nTurn.\n").unwrap();
         std::fs::write(dir.join(USER_FILE), "# The owner\nSam.\n").unwrap();
         let mine = commit_only(&dir, "owner: edit", &[USER_FILE]).await.expect("the owner's");
         assert_eq!(
