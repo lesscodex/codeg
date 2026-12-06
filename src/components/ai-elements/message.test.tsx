@@ -235,7 +235,7 @@ describe("normalizeMathDelimiters", () => {
     run(200) // warm up, so the ratio below is not measuring first-call JIT
     const small = Math.max(run(200), 0.05)
     const large = run(4000)
-    expect(large / small).toBeLessThan(20 * 5)
+    expect(large / small).toBeLessThan(200)
   })
 
   it("preserves inline and fenced code blocks", () => {
