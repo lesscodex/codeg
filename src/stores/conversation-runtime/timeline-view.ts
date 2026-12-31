@@ -29,6 +29,7 @@ export const OPTIMISTIC_KEY_PREFIX = "optimistic:"
 interface ViewCache {
   transcript: ClientTranscript | null
   optimisticTurns: OptimisticTurn[]
+  pendingSteers: ConversationRuntimeSession["pendingSteers"]
   leftOutPrompts: ConversationRuntimeSession["leftOutPrompts"]
   views: TimelineTurnView[]
   byKey: Map<string, TimelineTurnView>
@@ -59,12 +60,13 @@ export function timelineViewOf(
 ): TimelineTurnView[] {
   if (!session) return EMPTY_TIMELINE_VIEW
   const t = session.transcript
-  const { optimisticTurns, leftOutPrompts } = session
+  const { optimisticTurns, pendingSteers, leftOutPrompts } = session
   const cache = caches.get(session.conversationId)
   if (
     cache &&
     cache.transcript === t &&
     cache.optimisticTurns === optimisticTurns &&
+    cache.pendingSteers === pendingSteers &&
     cache.leftOutPrompts === leftOutPrompts
   ) {
     return cache.views
@@ -85,7 +87,12 @@ export function timelineViewOf(
     return view
   }
 
-  const views: TimelineTurnView[] = t ? turnViewsOf(t).map(keep) : []
+  const turns = t ? turnViewsOf(t) : []
+  for (const { item, position } of pendingSteers ?? []) {
+    const turn = turns.find((view) => view.key === item.turn_id)
+    turn?.items.splice(position, 0, item)
+  }
+  const views = turns.map(keep)
   for (const [turnId, prompt] of leftOutPrompts ?? []) {
     const at = views.findIndex((view) => view.key === turnId)
     if (at >= 0 && !hasPrompt(views[at])) {
@@ -116,6 +123,7 @@ export function timelineViewOf(
   caches.set(session.conversationId, {
     transcript: t,
     optimisticTurns,
+    pendingSteers,
     leftOutPrompts,
     views: result,
     byKey,

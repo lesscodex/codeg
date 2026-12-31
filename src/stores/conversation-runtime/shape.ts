@@ -12,6 +12,7 @@ import type {
 import type { InstanceId } from "@/lib/extensions/types.gen"
 import type {
   DbConversationDetail,
+  FeedbackItem,
   FeedbackRewrite,
   MessageTurn,
   SessionStats,
@@ -110,6 +111,8 @@ export interface ConversationRuntimeSession {
    * composer sent the prompt under (`MessageTurn.id`, the `clientMessageId`).
    */
   optimisticTurns: OptimisticTurn[]
+  /** Accepted mid-turn inputs waiting for their native user_message. */
+  pendingSteers?: { id: string; position: number; item: Item }[]
   /** The prompts that went out, but whose turns ended without them in the
    *  transcript, by turn: shown above it until it has one. On their way no
    *  more, they hold nothing up. */
@@ -255,6 +258,11 @@ export interface RuntimeActions {
     conversationId: number,
     itemIds: readonly ItemId[]
   ) => Promise<void>
+  showAcceptedSteer: (
+    conversationId: number,
+    connectionId: string,
+    note: FeedbackItem
+  ) => boolean
   appendOptimisticTurn: (
     conversationId: number,
     turn: OptimisticTurn,

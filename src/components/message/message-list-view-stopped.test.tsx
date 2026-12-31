@@ -22,6 +22,7 @@ import {
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
 import {
+  FIXTURE_CONNECTION,
   applyFixtureEvents,
   fixtureTranscript,
   replyItem,
@@ -256,6 +257,32 @@ describe("MessageListView: a message nothing was said to yet", () => {
         ),
       })
     )
+
+  it("renders a steer once across acceptance and the delayed native echo", () => {
+    taken()
+    render(view({ connStatus: "prompting" }))
+    const { actions } = useConversationRuntimeStore.getState()
+    act(() => {
+      actions.showAcceptedSteer(CID, FIXTURE_CONNECTION, {
+        id: "n1",
+        text: "Skip the docs",
+        created_at: "2026-12-20T00:00:00Z",
+        status: "delivered",
+      })
+    })
+    expect(screen.getAllByText("Skip the docs")).toHaveLength(1)
+    act(() =>
+      applyFixtureEvents(CID, {
+        type: "item.upsert",
+        item: {
+          ...userItem("u3", "t2", "Skip the docs"),
+          source: "steer",
+          op_id: "n1",
+        } as Item,
+      })
+    )
+    expect(screen.getAllByText("Skip the docs")).toHaveLength(1)
+  })
 
   it("shows it as worked on from the send to the reply", () => {
     seedRuntimeSessions(

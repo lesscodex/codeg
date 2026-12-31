@@ -985,6 +985,77 @@ describe("live events", () => {
   })
 })
 
+describe("accepted Codex steers", () => {
+  const note = {
+    id: "n1",
+    text: "same",
+    status: "delivered" as const,
+    created_at: "2026-12-21T10:00:00Z",
+  }
+  const items = () => {
+    const view = selectTimelineView(store(), CID)
+    return view[view.length - 1].items
+  }
+  const start = () => {
+    showLive()
+    apply(11, { type: "turn.started", turn_id: "t121", attempt: 1 })
+    apply(12, { type: "item.upsert", item: reply("first", "t121", "before") })
+  }
+
+  it("keeps the insert between reply items until its own echo arrives", () => {
+    start()
+    expect(actions().showAcceptedSteer(CID, CONN, note)).toBe(true)
+    actions().showAcceptedSteer(CID, CONN, note)
+    apply(13, { type: "item.upsert", item: reply("last", "t121", "after") })
+    expect(items().map((i) => i.id)).toEqual(["first", "steer:n1", "last"])
+    expect(items()[1]).toMatchObject({
+      source: "steer",
+      op_id: "n1",
+      content: [{ type: "text", text: "same" }],
+    })
+    expect(session()!.syncState).toBe("idle")
+    expect(session()!.transcript!.items.some((i) => i.id === "steer:n1")).toBe(
+      false
+    )
+    actions().showAcceptedSteer(CID, CONN, { ...note, id: "n2" })
+    apply(14, { type: "item.upsert", item: user("echo", "t121", "n1") })
+    expect(items().map((i) => i.id)).toEqual([
+      "first",
+      "last",
+      "echo",
+      "steer:n2",
+    ])
+    expect(actions().showAcceptedSteer(CID, CONN, note)).toBe(true)
+    expect(items()).toHaveLength(4)
+  })
+
+  it("keeps attachments and reconciles a snapshot without duplicating the echo", () => {
+    start()
+    const blocks = [
+      { type: "image" as const, data: "abc", mime_type: "image/png" },
+    ]
+    actions().showAcceptedSteer(CID, CONN, { ...note, blocks })
+    expect(items()[1]).toMatchObject({ content: blocks })
+    showLive(
+      tail({
+        seq: 15,
+        turns: [{ turn_id: "t121", attempt: 1 }],
+        items: [user("echo", "t121", "n1")],
+      })
+    )
+    expect(items().map((i) => i.id)).toEqual(["echo"])
+    expect(session()!.pendingSteers).toEqual([])
+  })
+
+  it("does not adopt into a finished turn or an unrelated connection", () => {
+    showLive()
+    expect(actions().showAcceptedSteer(CID, CONN, note)).toBe(false)
+    start()
+    expect(actions().showAcceptedSteer(CID, "other", note)).toBe(false)
+    expect(items()).toHaveLength(1)
+  })
+})
+
 describe("optimistic prompts", () => {
   it("stays until the user_message carrying its op_id arrives", () => {
     showLive()

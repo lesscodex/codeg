@@ -2081,6 +2081,18 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
           // at turn end; a pull note is only ever displayed as a note.
           if (e.item.status !== "delivered" && e.item.status !== "sent") break
           flushAgentDeltas(contextKey)
+          const conn = storeRef.current.connections.get(contextKey)
+          if (conn?.agentType === "codex" && e.item.status === "delivered") {
+            if (conn.status !== "prompting") break
+            const { actions } = useConversationRuntimeStore.getState()
+            let shown = false
+            for (const id of conversationsOfKey(contextKey, conn)) {
+              if (actions.showAcceptedSteer(id, e.connection_id, e.item))
+                shown = true
+            }
+            // Keep the note visible if the live transcript isn't ready.
+            if (!shown) break
+          }
           dispatch({
             type: "STEERING_MESSAGE",
             contextKey,
@@ -2816,6 +2828,7 @@ export function AcpConnectionsProvider({ children }: { children: ReactNode }) {
       }
     },
     [
+      conversationsOfKey,
       dispatch,
       flushAgentDeltas,
       notifyTurnComplete,

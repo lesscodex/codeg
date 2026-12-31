@@ -34,6 +34,8 @@ import {
   knowsSeveralAgents,
   prependPage,
   replaceItems,
+  runningTurnOf,
+  turnOfItem,
   transcriptFromSnapshot,
   type ClientTranscript,
 } from "@/stores/conversation-runtime/transcript"
@@ -151,6 +153,15 @@ function withTranscript(
     transcript,
     transcriptLoading: false,
     transcriptError: null,
+  }
+  if (session.pendingSteers?.length) {
+    const pending = session.pendingSteers
+    const delivered = deliveredOpIds(transcript, pending)
+    if (session.transcript?.connectionId !== transcript.connectionId) {
+      next.pendingSteers = undefined
+    } else if (delivered.size) {
+      next.pendingSteers = pending.filter((s) => !delivered.has(s.id))
+    }
   }
   if (knowsSeveralAgents(session)) next.severalAgents = true
   if (optimisticTurns !== session.optimisticTurns) {
@@ -747,6 +758,41 @@ export const useConversationRuntimeStore = create<ConversationRuntimeStore>()((
     loadOlderTurns,
     loadOlderTurnsThrough,
     expandItems,
+    showAcceptedSteer: (conversationId, connectionId, note) => {
+      const session = sessionOf(conversationId)
+      const t = session?.transcript
+      if (!t || t.connectionId !== connectionId) return false
+      const pending = session.pendingSteers ?? []
+      // The two event streams can arrive in either order.
+      if (
+        pending.some((s) => s.id === note.id) ||
+        deliveredOpIds(t, [note]).size
+      )
+        return true
+      const turn = runningTurnOf(t)
+      if (!turn) return false
+      const turnId = turn.turn_id
+      const position =
+        t.items.filter((item) => turnOfItem(t, item) === turnId).length +
+        pending.filter((s) => s.item.turn_id === turnId).length
+      const item: Item = {
+        id: `steer:${note.id}`,
+        turn_id: turnId,
+        type: "user_message",
+        source: "steer",
+        op_id: note.id,
+        status: "pending",
+        at: note.created_at,
+        content: note.blocks?.length
+          ? note.blocks
+          : [{ type: "text", text: note.text }],
+      }
+      update(conversationId, (s) => ({
+        ...s,
+        pendingSteers: [...pending, { id: note.id, position, item }],
+      }))
+      return true
+    },
     appendOptimisticTurn: (conversationId, turn, turnToken) =>
       update(conversationId, (s) => ({
         ...s,

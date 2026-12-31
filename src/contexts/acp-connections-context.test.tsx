@@ -39,6 +39,7 @@ import { getTranscriptSnapshot } from "@/lib/api/transcript"
 import { notifyRequestOpened } from "@/lib/request-notify"
 import {
   resetConversationRuntimeStore,
+  selectTimelineView,
   selectOpenRequests,
   useConversationRuntimeStore,
 } from "@/stores/conversation-runtime-store"
@@ -6402,6 +6403,37 @@ describe("AcpConnectionsProvider mid-turn steering messages", () => {
       },
     } as unknown as EventEnvelope
   }
+
+  it("shows an accepted Codex insert before the native user item", async () => {
+    agentFeed.snapshot = async () => ({ seq: 0, session: {} })
+    h.acpFollowConversation.mockResolvedValue(null)
+    await mountProvider()
+    await act(async () => {
+      await h.actions!.connect(TAB, "codex", "/tmp/x", "sess-1", 42)
+    })
+    const handlers = latestAttachHandlers()
+    emitAcpEvent(handlers, {
+      seq: 1,
+      connection_id: "spawned-conn",
+      type: "status_changed",
+      status: "prompting",
+    })
+    act(() => {
+      agentFeed.listener?.({
+        seq: 1,
+        connection_id: "spawned-conn",
+        type: "turn.started",
+        turn_id: "t1",
+        attempt: 1,
+      })
+    })
+    emitAcpEvent(handlers, submitted(2, "n1", "insert", "delivered"))
+    const view = selectTimelineView(useConversationRuntimeStore.getState(), 42)
+    expect(view[view.length - 1]?.items).toMatchObject([
+      { type: "user_message", source: "steer", op_id: "n1" },
+    ])
+    expect(conn().steeredMessageIds).toEqual(["n1"])
+  })
 
   it("ignores a pending note - the pull channel is not a user message", async () => {
     const handlers = await connectOwner()
